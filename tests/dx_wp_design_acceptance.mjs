@@ -23,10 +23,17 @@ async function loginPage(page) {
   await page.getByRole("heading", { name: "我的网盘" }).waitFor();
 }
 
+async function csrfHeader(ctx) {
+  const cookies = await ctx.cookies(baseURL);
+  const c = cookies.find((x) => x.name === "dx_csrf");
+  return c ? { "X-CSRF-Token": decodeURIComponent(c.value) } : {};
+}
+
 async function apiJson(ctx, method, path, body) {
+  const hdrs = { ...(await csrfHeader(ctx)), ...(body ? { "Content-Type": "application/json" } : {}) };
   const res = await ctx.request.fetch(`${baseURL}${path}`, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    headers: hdrs,
     data: body ? JSON.stringify(body) : undefined,
   });
   return { status: res.status(), text: await res.text() };
@@ -88,6 +95,7 @@ async function main() {
     const payload = Buffer.from(`dx-wp acceptance payload ${prefix}\n`, "utf-8");
     const expectedSha = crypto.createHash("sha256").update(payload).digest("hex");
     const upRes = await context.request.post(`${baseURL}/api/upload`, {
+      headers: await csrfHeader(context),
       multipart: { folderId: "root", file: { name: `${prefix}.txt`, mimeType: "text/plain", buffer: payload } },
     });
     assert.ok(upRes.status() === 200 || upRes.status() === 201, `upload status ${upRes.status()}`);
@@ -200,10 +208,10 @@ async function main() {
     console.log(JSON.stringify({ brand: "dx-wp", breakpoints: 19, smallLimitPrecision: true, shareFlow: true, cross, pageErrors: 0 }));
   } finally {
     for (const id of createdFiles) {
-      await context.request.delete(`${baseURL}/api/drive/files/${id}`).catch(() => {});
+      await context.request.delete(`${baseURL}/api/drive/files/${id}`, { headers: await csrfHeader(context) }).catch(() => {});
     }
     for (const id of createdFolders) {
-      await context.request.delete(`${baseURL}/api/drive/folders/${id}`).catch(() => {});
+      await context.request.delete(`${baseURL}/api/drive/folders/${id}`, { headers: await csrfHeader(context) }).catch(() => {});
     }
     await browser.close();
   }

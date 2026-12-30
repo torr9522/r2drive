@@ -18,12 +18,11 @@ page.on("pageerror", error => pageErrors.push(error.message));
 
 async function api(path, options = {}) {
   return page.evaluate(async ({ path, options }) => {
-    const response = await fetch(path, {
-      ...options,
-      headers: options.body && typeof options.body === "string"
-        ? { "content-type": "application/json", ...(options.headers || {}) }
-        : options.headers,
-    });
+    const csrf = decodeURIComponent((document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/)||[])[1]||"");
+    const hdrs = { ...(options.headers || {}) };
+    if (options.body && typeof options.body === "string") hdrs["content-type"] = "application/json";
+    if (csrf) hdrs["x-csrf-token"] = csrf;
+    const response = await fetch(path, { ...options, headers: hdrs });
     const text = await response.text();
     const body = text ? JSON.parse(text) : null;
     if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`);
@@ -36,7 +35,8 @@ async function upload(path, name, content, type, folderId = "root") {
     const data = new FormData();
     data.append("folderId", folderId);
     data.append("file", new File([Array.isArray(content) ? new Uint8Array(content) : content], name, { type }));
-    const response = await fetch(path, { method: "POST", body: data });
+    const csrf = decodeURIComponent((document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/)||[])[1]||"");
+    const response = await fetch(path, { method: "POST", headers: csrf ? { "x-csrf-token": csrf } : {}, body: data });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
     return body;
@@ -139,7 +139,7 @@ try {
   const cycle = await page.evaluate(async ({ source, target }) => {
     const response = await fetch("/api/items/move", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-csrf-token": decodeURIComponent((document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/)||[])[1]||"") },
       body: JSON.stringify({ category: "drive", items: [{ type: "folder", id: source }], folderId: target, conflictPolicy: "cancel" }),
     });
     return { status: response.status, body: await response.json() };

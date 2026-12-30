@@ -33,7 +33,7 @@ async function api(path, options = {}) {
   return page.evaluate(async ({ path, options }) => {
     const response = await fetch(path, {
       ...options,
-      headers: { "content-type": "application/json", ...(options.headers || {}) },
+      headers: { "content-type": "application/json", "x-csrf-token": decodeURIComponent((document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/)||[])[1]||""), ...(options.headers || {}) },
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error || `${response.status} ${path}`);
@@ -53,7 +53,8 @@ async function upload(name, folderId, text = name) {
     const form = new FormData();
     form.append("folderId", folderId);
     form.append("file", new File([text], name, { type: "text/plain" }));
-    const response = await fetch("/api/upload", { method: "POST", body: form });
+    const csrf = decodeURIComponent((document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/)||[])[1]||"");
+    const response = await fetch("/api/upload", { method: "POST", headers: csrf ? { "x-csrf-token": csrf } : {}, body: form });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || `upload failed: ${response.status}`);
     return body;
@@ -220,7 +221,8 @@ try {
   if (fixture) {
     await page.goto(baseURL, { waitUntil: "domcontentloaded" }).catch(() => {});
     await page.evaluate(async ({ fixture }) => {
-      const remove = async (path, method = "DELETE") => fetch(path, { method });
+      const csrf = decodeURIComponent((document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/)||[])[1]||"");
+      const remove = async (path, method = "DELETE") => fetch(path, { method, headers: csrf ? { "x-csrf-token": csrf } : {} });
       for (const file of [fixture.rootFile, fixture.fileOnlyFile, fixture.mixedFile]) {
         await remove(`/api/drive/files/${encodeURIComponent(file.id)}`);
       }

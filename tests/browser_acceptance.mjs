@@ -34,7 +34,7 @@ try {
     for (let index = 0; index < 28; index += 1) {
       const response = await fetch("/api/drive/folders", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "x-csrf-token": decodeURIComponent((document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/)||[])[1]||"") },
         body: JSON.stringify({ name: `${prefix}${String(index).padStart(2, "0")}`, parentId: "root" }),
       });
       if (!response.ok && response.status !== 409) throw new Error(await response.text());
@@ -84,7 +84,7 @@ try {
   const targets = await page.evaluate(async () => {
     const create = async name => {
       const response = await fetch("/api/drive/folders", {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { "content-type": "application/json", "x-csrf-token": decodeURIComponent((document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/)||[])[1]||"") },
         body: JSON.stringify({ name, parentId: "root" }),
       });
       return response.json();
