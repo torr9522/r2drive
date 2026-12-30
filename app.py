@@ -620,81 +620,145 @@ class HttpError(Exception):
         self.headers = headers
 
 
+SCHEMA_VERSION = 4
+
+
+def _mig_1_core_tables(conn):
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          username TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          salt TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'admin',
+          disabled INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          token_hash TEXT NOT NULL UNIQUE,
+          csrf_token TEXT,
+          expires_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS folders (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          parent_id TEXT NOT NULL DEFAULT 'root',
+          name TEXT NOT NULL,
+          share_token TEXT UNIQUE,
+          folder_category TEXT NOT NULL DEFAULT 'drive',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_user_parent ON folders(user_id, parent_id)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS files (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          folder_id TEXT NOT NULL DEFAULT 'root',
+          name TEXT NOT NULL,
+          storage_path TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          content_type TEXT NOT NULL,
+          download_count INTEGER NOT NULL DEFAULT 0,
+          download_bytes INTEGER NOT NULL DEFAULT 0,
+          download_limit_bytes INTEGER DEFAULT NULL,
+          is_public INTEGER NOT NULL DEFAULT 0,
+          share_token TEXT UNIQUE,
+          file_category TEXT NOT NULL DEFAULT 'drive',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_user_folder ON files(user_id, folder_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_share ON files(share_token)")
+
+
+def _mig_2_category_stats_and_sort_order(conn):
+    ensure_column(conn, "folders", "share_token", "TEXT")
+    ensure_column(conn, "folders", "folder_category", "TEXT NOT NULL DEFAULT 'drive'")
+    ensure_column(conn, "files", "download_count", "INTEGER NOT NULL DEFAULT 0")
+    ensure_column(conn, "files", "download_bytes", "INTEGER NOT NULL DEFAULT 0")
+    ensure_column(conn, "files", "download_limit_bytes", "INTEGER DEFAULT NULL")
+    ensure_column(conn, "files", "file_category", "TEXT NOT NULL DEFAULT 'drive'")
+    folders_need_order = ensure_column(conn, "folders", "sort_order", "INTEGER NOT NULL DEFAULT 0")
+    files_need_order = ensure_column(conn, "files", "sort_order", "INTEGER NOT NULL DEFAULT 0")
+    if folders_need_order:
+        initialize_sort_orders(conn, "folders")
+    if files_need_order:
+        initialize_sort_orders(conn, "files")
+
+
+def _mig_3_session_csrf_token(conn):
+    ensure_column(conn, "sessions", "csrf_token", "TEXT")
+
+
+def _mig_4_lookup_and_sort_indexes(conn):
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_share ON folders(share_token) WHERE share_token IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_user_category ON folders(user_id, folder_category, parent_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_user_category ON files(user_id, file_category, updated_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_sort ON folders(user_id, folder_category, parent_id, sort_order)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_sort ON files(user_id, file_category, folder_id, sort_order)")
+
+
+SCHEMA_MIGRATIONS = [
+    (1, "initial_core_tables", _mig_1_core_tables),
+    (2, "add_category_stats_and_sort_order_columns", _mig_2_category_stats_and_sort_order),
+    (3, "add_session_csrf_token_column", _mig_3_session_csrf_token),
+    (4, "ensure_lookup_and_sort_indexes", _mig_4_lookup_and_sort_indexes),
+]
+
+
 def init_db():
     os.makedirs(BASE_DIR, exist_ok=True)
     os.makedirs(STORAGE_DIR, exist_ok=True)
     with db() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(
+        conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS users (
-              id TEXT PRIMARY KEY,
-              username TEXT NOT NULL UNIQUE,
-              password_hash TEXT NOT NULL,
-              salt TEXT NOT NULL,
-              role TEXT NOT NULL DEFAULT 'admin',
-              disabled INTEGER NOT NULL DEFAULT 0,
-              created_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS sessions (
-              id TEXT PRIMARY KEY,
-              user_id TEXT NOT NULL,
-              token_hash TEXT NOT NULL UNIQUE,
-              expires_at INTEGER NOT NULL,
-              created_at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS folders (
-              id TEXT PRIMARY KEY,
-              user_id TEXT NOT NULL,
-              parent_id TEXT NOT NULL DEFAULT 'root',
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+              version INTEGER PRIMARY KEY,
               name TEXT NOT NULL,
-              share_token TEXT UNIQUE,
-              folder_category TEXT NOT NULL DEFAULT 'drive',
-              sort_order INTEGER NOT NULL DEFAULT 0,
-              created_at INTEGER NOT NULL,
-              updated_at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_folders_user_parent ON folders(user_id, parent_id);
-            CREATE TABLE IF NOT EXISTS files (
-              id TEXT PRIMARY KEY,
-              user_id TEXT NOT NULL,
-              folder_id TEXT NOT NULL DEFAULT 'root',
-              name TEXT NOT NULL,
-              storage_path TEXT NOT NULL,
-              size INTEGER NOT NULL,
-              content_type TEXT NOT NULL,
-              download_count INTEGER NOT NULL DEFAULT 0,
-              download_bytes INTEGER NOT NULL DEFAULT 0,
-              download_limit_bytes INTEGER DEFAULT NULL,
-              is_public INTEGER NOT NULL DEFAULT 0,
-              share_token TEXT UNIQUE,
-              file_category TEXT NOT NULL DEFAULT 'drive',
-              sort_order INTEGER NOT NULL DEFAULT 0,
-              created_at INTEGER NOT NULL,
-              updated_at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_files_user_folder ON files(user_id, folder_id);
-            CREATE INDEX IF NOT EXISTS idx_files_share ON files(share_token);
+              applied_at INTEGER NOT NULL
+            )
             """
         )
-        ensure_column(conn, "sessions", "csrf_token", "TEXT")
-        ensure_column(conn, "folders", "share_token", "TEXT")
-        ensure_column(conn, "folders", "folder_category", "TEXT NOT NULL DEFAULT 'drive'")
-        ensure_column(conn, "files", "download_count", "INTEGER NOT NULL DEFAULT 0")
-        ensure_column(conn, "files", "download_bytes", "INTEGER NOT NULL DEFAULT 0")
-        ensure_column(conn, "files", "download_limit_bytes", "INTEGER DEFAULT NULL")
-        ensure_column(conn, "files", "file_category", "TEXT NOT NULL DEFAULT 'drive'")
-        folders_need_order = ensure_column(conn, "folders", "sort_order", "INTEGER NOT NULL DEFAULT 0")
-        files_need_order = ensure_column(conn, "files", "sort_order", "INTEGER NOT NULL DEFAULT 0")
-        if folders_need_order:
-            initialize_sort_orders(conn, "folders")
-        if files_need_order:
-            initialize_sort_orders(conn, "files")
-        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_share ON folders(share_token) WHERE share_token IS NOT NULL")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_user_category ON folders(user_id, folder_category, parent_id)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_files_user_category ON files(user_id, file_category, updated_at)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_sort ON folders(user_id, folder_category, parent_id, sort_order)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_files_sort ON files(user_id, file_category, folder_id, sort_order)")
+        applied = {row["version"] for row in conn.execute("SELECT version FROM schema_migrations").fetchall()}
+        for version, name, fn in SCHEMA_MIGRATIONS:
+            if version in applied:
+                continue
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                fn(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                    (version, name, now()),
+                )
+                conn.execute(f"PRAGMA user_version = {int(version)}")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        current_uv = conn.execute("PRAGMA user_version").fetchone()[0]
+        if current_uv < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
 
 
 def db():
