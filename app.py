@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import html
+import ipaddress
 import http.cookies
 import json
 import mimetypes
@@ -22,7 +23,15 @@ BASE_DIR = os.environ.get("R2_DRIVE_DATA", "/opt/r2-drive/data")
 SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "drive.sqlite3")
 STORAGE_DIR = os.path.join(BASE_DIR, "storage")
-SITE_NAME = os.environ.get("R2_DRIVE_SITE_NAME", "R2 Drive")
+SITE_NAME = os.environ.get("R2_DRIVE_SITE_NAME", "dx-wp")
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="8" fill="#2563eb"/>'
+    '<path d="M7 11.5a2 2 0 0 1 2-2h4.2l1.8 2H23a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-10z" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round"/>'
+    '<path d="M12 17.5h8" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/>'
+    '</svg>'
+)
+FAVICON_DATA_URI = "data:image/svg+xml," + urllib.parse.quote(FAVICON_SVG, safe="")
 COOKIE_NAME = "r2_drive_session"
 SESSION_SECONDS = 30 * 86400
 MAX_NAME = 180
@@ -43,7 +52,8 @@ INDEX_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>R2 Drive</title>
+  <title>dx-wp</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     :root{--accent:#2563eb;--success:#059669;--danger:#dc2626;--bg:#f7f7f5;--surface:#fff;--soft:#f4f4f5;--text:#18181b;--muted:#71717a;--faint:#a1a1aa;--border:#e4e4e7;font-family:Inter,"Noto Sans SC",system-ui,sans-serif;color:var(--text);background:var(--bg)}*{box-sizing:border-box}body{margin:0;background:var(--bg)}button,input{font:inherit}button{cursor:pointer}.splash,.auth{min-height:100vh;display:grid;place-items:center;padding:20px}.card{width:min(420px,100%);padding:28px;border:1px solid var(--border);border-radius:10px;background:#fff;box-shadow:0 18px 48px #18181b14}.brand{display:flex;align-items:center;gap:12px;margin-bottom:26px}.mark{width:42px;height:42px;border-radius:8px;background:var(--accent);color:#fff;display:grid;place-items:center;font-weight:900}.brand span{display:grid;gap:2px}.brand small,.muted{color:var(--muted)}h1{margin:0 0 8px;font-size:27px}.card p{margin:0 0 22px;color:var(--muted);line-height:1.65}label{display:grid;gap:8px;margin:15px 0;font-size:13px;font-weight:750}input{height:44px;border:1px solid var(--border);border-radius:8px;padding:0 12px;outline:none}input:focus{border-color:#93b4f5;box-shadow:0 0 0 3px #2563eb1a}.primary,.secondary,.icon{height:40px;border-radius:8px;border:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:780}.primary{background:var(--accent);color:#fff;padding:0 14px}.secondary{background:#fff;border:1px solid var(--border);color:var(--text);padding:0 14px}.icon{width:38px;background:#fff;border:1px solid var(--border);color:var(--muted)}.full{width:100%;height:48px;margin-top:12px}.alert{display:flex;align-items:center;gap:8px;min-height:40px;border:1px solid #fee2e2;background:#fef2f2;color:var(--danger);border-radius:8px;padding:9px 12px;margin-bottom:14px;font-size:13px;font-weight:700}.shell{height:100vh;display:grid;grid-template-columns:220px minmax(0,1fr);overflow:hidden}aside{background:#fff;border-right:1px solid var(--border);padding:22px 14px 16px;display:flex;flex-direction:column}.nav{height:42px;border:0;border-radius:8px;background:#eff6ff;color:var(--accent);display:flex;align-items:center;gap:10px;padding:0 12px;font-weight:760}.logout{margin-top:auto;background:transparent;color:var(--muted);justify-content:flex-start}.work{min-width:0;overflow:auto;padding:26px 30px 52px}.work header{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:22px}.work h1{margin:4px 0 0}.toolbar{display:flex;align-items:center;gap:10px;margin-bottom:16px}.crumbs{min-width:0;margin-right:auto;display:flex;gap:7px;align-items:center;overflow:auto;color:var(--faint)}.crumbs button{border:0;background:transparent;color:var(--muted);font-weight:760;padding:7px 3px;white-space:nowrap}.crumbs button:last-child{color:var(--text)}.search{width:220px;height:40px}.picker{position:relative;overflow:hidden}.picker input{position:absolute;inset:0;opacity:0}.drop{min-height:88px;border:1.5px dashed #b6c8f6;background:#ffffffb8;border-radius:8px;display:flex;align-items:center;gap:14px;padding:18px;color:var(--muted);margin-bottom:18px}.drop.drag{border-color:var(--accent);background:#eff6ff}.uploads{display:grid;gap:9px;margin-bottom:16px}.task{background:#fff;border:1px solid var(--border);border-radius:8px;padding:12px}.task div:first-child{display:flex;justify-content:space-between;gap:14px;font-size:12px}.bar{height:7px;background:#e5e7eb;border-radius:99px;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;background:var(--accent)}.list-scroll{overflow-x:auto}.list{min-width:1140px;background:#fff;border:1px solid var(--border);border-radius:8px;overflow:hidden}.head,.row{display:grid;grid-template-columns:minmax(220px,1.8fr) 74px 92px 92px 92px 82px 150px 250px;align-items:center;gap:9px;padding:0 16px}.head{height:42px;background:var(--soft);color:var(--muted);font-size:11px;font-weight:800}.row{min-height:62px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}.name{min-width:0;border:0;background:transparent;color:var(--text);display:flex;align-items:center;gap:12px;text-align:left;padding:8px 0}.ico{width:36px;height:36px;border-radius:8px;background:#eef2ff;color:var(--accent);display:grid;place-items:center;flex:none}.name span:last-child{min-width:0;display:grid;gap:3px}.name b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.name small{color:var(--faint);font-size:10px}.privacy{width:72px;height:28px;border-radius:99px;border:0;font-size:11px;font-weight:800}.privacy.private{background:#f4f4f5;color:#52525b}.privacy.public{background:#ecfdf5;color:var(--success)}.limit-btn{height:28px;border:1px solid var(--border);border-radius:7px;background:#fff;color:var(--muted);font-size:11px;font-weight:800;padding:0 8px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.limit-btn:hover{border-color:#93b4f5;color:var(--accent);background:#eff6ff}.modal-backdrop{position:fixed;inset:0;background:#18181b66;display:grid;place-items:center;padding:20px;z-index:20}.modal{width:min(440px,100%);background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 20px 60px #18181b33;padding:24px}.modal h2{margin:0 0 8px;font-size:20px}.modal p{margin:0 0 18px;color:var(--muted);word-break:break-word}.limit-field{display:grid;grid-template-columns:minmax(0,1fr) 54px;align-items:center;border:1px solid var(--border);border-radius:8px;overflow:hidden}.limit-field input{border:0;border-radius:0}.limit-field span{height:44px;display:grid;place-items:center;background:var(--soft);color:var(--muted);font-size:12px;font-weight:800}.modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}.actions{display:flex;justify-content:flex-end;gap:4px}.actions button{width:30px;height:30px;border:0;border-radius:7px;background:transparent;color:var(--muted)}.actions button:hover{background:#eff6ff;color:var(--accent)}.actions button:last-child:hover{background:#fef2f2;color:var(--danger)}.empty{min-height:220px;display:grid;place-items:center;color:var(--muted);font-size:13px;font-weight:700;border-top:1px solid var(--border)}.toast{position:fixed;right:24px;bottom:24px;min-height:42px;display:flex;align-items:center;background:#18181b;color:#fff;border-radius:8px;padding:0 16px;font-size:12px;font-weight:780}@media(max-width:920px){.shell{display:block;height:auto}.shell aside{display:none}.work{height:auto;min-height:100vh;padding:20px 16px 40px}.toolbar{align-items:stretch;flex-wrap:wrap}.crumbs{width:100%}.search{flex:1;min-width:160px}.head{display:none}.list-scroll{overflow:visible}.list{min-width:0;background:transparent;border:0;display:grid;gap:9px;overflow:visible}.row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name actions" "meta privacy";min-height:74px;background:#fff;border:1px solid var(--border);border-radius:8px;padding:10px 12px}.row .name{grid-area:name}.row .size-cell{grid-area:meta;padding-left:48px}.row .count-cell,.row .traffic-cell,.row .limit-cell,.row .updated-cell{display:none}.row .privacy-cell{grid-area:privacy}.actions{grid-area:actions;gap:3px}.actions button{display:none}.actions button:first-child,.actions button:last-child,.actions.file-actions button:nth-child(2),.actions.file-actions button:nth-child(3){display:block}.actions.file-actions button{width:28px}.modal{padding:22px}}@media(max-width:560px){.card{padding:22px}.work h1{font-size:23px}.secondary,.picker{flex:1}.modal-actions .secondary,.modal-actions .primary{flex:1}}
   </style>
@@ -138,7 +148,7 @@ INDEX_HTML = r"""<!doctype html>
 <body><div id="app" class="splash">正在载入...</div>
 <script src="/vendor/sortablejs/Sortable.min.js"></script>
 <script>
-const S={view:"loading",siteName:"R2 Drive",username:"",role:"",folders:[],files:[],imageFiles:[],imageFolders:[],folder:"root",imageFolder:"root",search:"",error:"",toast:"",toastPriorityUntil:0,stats:{totalFiles:0,totalBytes:0},uploads:[],uploadQueue:[],uploading:false,limitModal:null,driveModal:null,driveMoreModal:null,imagePreview:null,imageDeleteModal:null,imageBatchDeleteModal:false,imageMoveModal:null,imageMoreModal:null,imageFolderModal:null,imageFolderDeleteModal:null,moveModal:null,sharePending:new Set(),driveSelected:new Set(),selectedImageIds:new Set(),selectedImageFolderIds:new Set(),imageViewMode:localStorage.getItem("r2_image_view_mode")==="list"?"list":"grid",sortables:[],sortPending:Promise.resolve()};
+const S={view:"loading",siteName:"dx-wp",username:"",role:"",folders:[],files:[],imageFiles:[],imageFolders:[],folder:"root",imageFolder:"root",search:"",error:"",toast:"",toastPriorityUntil:0,stats:{totalFiles:0,totalBytes:0},uploads:[],uploadQueue:[],uploading:false,limitModal:null,driveModal:null,driveMoreModal:null,imagePreview:null,imageDeleteModal:null,imageBatchDeleteModal:false,imageMoveModal:null,imageMoreModal:null,imageFolderModal:null,imageFolderDeleteModal:null,moveModal:null,sharePending:new Set(),driveSelected:new Set(),selectedImageIds:new Set(),selectedImageFolderIds:new Set(),imageViewMode:localStorage.getItem("r2_image_view_mode")==="list"?"list":"grid",sortables:[],sortPending:Promise.resolve()};
 const $=id=>document.getElementById(id), app=$("app");
 const ICONS={move:'<path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10"/><path d="m9 16 3-3-3-3"/>',up:'<path d="m18 15-6-6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>',download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',link:'<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',sharePage:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',shareFolder:'<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>',rename:'<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',delete:'<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',more:'<circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/>'};
 function svgIcon(name){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||""}</svg>`}
@@ -486,10 +496,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.share_page(path)
             if path.startswith("/public/"):
                 return self.public_file(path)
+            if path in ("/favicon.svg", "/favicon.ico") and self.command in ("GET", "HEAD"):
+                return self.send_bytes(FAVICON_SVG.encode("utf-8"), "image/svg+xml; charset=utf-8", "public, max-age=86400")
             if path == "/vendor/sortablejs/Sortable.min.js" and self.command in ("GET", "HEAD"):
                 return self.send_asset(os.path.join(SOURCE_DIR, "vendor", "sortablejs", "Sortable.min.js"), "text/javascript; charset=utf-8")
             if self.command in ("GET", "HEAD"):
-                return self.html(INDEX_HTML.replace("<title>R2 Drive</title>", f"<title>{html.escape(SITE_NAME)}</title>"))
+                return self.html(INDEX_HTML.replace("<title>dx-wp</title>", f"<title>{html.escape(SITE_NAME)}</title>"))
             raise HttpError(404, "Not found")
         except HttpError as exc:
             self.json({"error": exc.message}, exc.status)
@@ -1447,7 +1459,19 @@ class Handler(BaseHTTPRequestHandler):
         cookies = http.cookies.SimpleCookie(raw)
         return cookies[COOKIE_NAME].value if COOKIE_NAME in cookies else None
 
+    def is_trusted_proxy(self):
+        if os.environ.get("R2_DRIVE_TRUST_PROXY") == "1":
+            return True
+        peer = (self.client_address[0] if self.client_address else "").strip()
+        try:
+            addr = ipaddress.ip_address(peer)
+            return addr.is_loopback or addr.is_private
+        except ValueError:
+            return False
+
     def forwarded_proto(self):
+        if not self.is_trusted_proxy():
+            return "http"
         raw = (self.headers.get("x-forwarded-proto") or "http").split(",", 1)[0].strip().lower()
         return raw if raw in ("http", "https") else "http"
 
@@ -1457,8 +1481,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def origin(self):
         proto = self.forwarded_proto()
-        raw_host = self.headers.get("x-forwarded-host") or self.headers.get("host") or f"127.0.0.1:{self.server.server_port}"
+        trusted_host = self.headers.get("x-forwarded-host") if self.is_trusted_proxy() else None
+        raw_host = trusted_host or self.headers.get("host") or f"127.0.0.1:{self.server.server_port}"
         host = raw_host.split(",", 1)[0].strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:\[\]-]+", host):
+            host = f"127.0.0.1:{self.server.server_port}"
         return f"{proto}://{host}"
 
     def html(self, body, status=200):
@@ -1474,19 +1501,25 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
+    def send_bytes(self, data, content_type, cache_control="no-store"):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", cache_control)
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
     def send_asset(self, path, content_type):
         try:
             with open(path, "rb") as src:
                 data = src.read()
         except FileNotFoundError:
             raise HttpError(404, "资源不存在")
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(data)
+        self.send_bytes(data, content_type, "public, max-age=31536000, immutable")
 
     def json(self, body, status=200, headers=None):
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
