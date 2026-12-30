@@ -2,7 +2,7 @@
 
 ## 已有控制
 
-- PBKDF2-HMAC-SHA256 210000 次和每用户随机 salt。
+- PBKDF2-HMAC-SHA256 210000 次和每用户随机 salt（开发分支 `c52b2d5` 起使用 `hmac.compare_digest` 恒定时间比对，并对 `/public/` 增加显式 `GET/HEAD` 405 门禁）。
 - Session 数据库只存 Token SHA-256；Cookie HttpOnly、SameSite=Lax，HTTPS 代理下 Secure。
 - 私有 API 绑定当前用户，文件和目录再按分类隔离。
 - 参数化 SQL；动态 UPDATE 字段来自固定白名单。

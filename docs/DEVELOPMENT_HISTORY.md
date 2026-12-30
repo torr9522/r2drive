@@ -70,3 +70,15 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
 生产升级前创建 `/root/r2-drive-backups/pre-v1.9.1-20261030T121906Z`，权限 `700`、约 779 MiB，包含 SQLite Backup API 快照、原始 WAL/SHM、完整 storage、源码、虚拟环境、systemd 和 Caddy 配置及摘要清单。备份 integrity check、7 个实体和 `793149269` 字节均通过，旧 `pre-v1.9.0` 备份原样保留。数据库副本迁移预演确认 v1.9.1 不改变 schema 或业务行。
 
 生产沿用原虚拟环境、数据库、storage、systemd 和 Caddy，短停 `r2-drive` 后原地切换至正式 Tag。验收确认原管理员密码、所有原 Session ID、文件/文件夹 ID、`storage_path`、分享 Token、统计和限额保持；临时数据清理后仍为 1 个用户、2 个文件夹、7 个文件和 7 个实体，共 `793149269` 字节，SQLite `integrity_check=ok`。证书指纹、ACME/Caddy 摘要、Caddy/x-ui PID 和 x-ui 监听端口均未改变。生产 Chromium 验收覆盖本次界面修复及排序、移动、上传、图床、HEAD/Range 和服务重启，页面错误为 0。
+
+## v1.9.1 独立二次开发基线建立、全源码审计与真人操作测试（开发分支）
+
+2026-12-30 从 `origin/main`（`4c26727`）在独立开发机建立了 `codex/antigravity-audit-v1.9.1` 开发分支，并在全新 Debian 12 独立测试机按正式安装脚本安装验收 `v1.9.1`（`8a9ecd19`）与 HTTPS；未连接或修改生产服务器。
+
+全源码审计叠加桌面端（1366×768、1440×900、1920×1080）与移动端（375×812、390×844、430×932）10 场景模拟真人浏览器操作，在 `v1.9.1` 上稳定复现并确认了以下低风险缺陷，并分 3 个单一目的提交完成修复：
+
+- `c52b2d5`（后端加固）：补齐 `rename_folder`、`set_folder_public`、`rename_image_host_folder` 对 `root` 目录的 400 校验（原返回 500）；`delete_folder`/`delete_image_host_folder` 改用 `BEGIN IMMEDIATE` 保证空目录校验与删除原子性；`read_json()` 拒绝非 JSON 对象、`clean_name()` 拒绝非字符串避免 500；`/public/` 补齐显式 `GET/HEAD` 门禁（非允许方法返回 405）；登录密码比对改为 `hmac.compare_digest`。
+- `252948c`（前端体验与状态修复）：登录/初始化/常规操作成功时清理残留 `S.error`，上传失败不再静默污染 `S.error`；`reloadDriveItems()`/`reloadImageItems()` 局部更新桌面与移动端顶栏统计计数；`#fileInput` 与 `#imageFileInput` 选完文件后重置 `.value` 允许重复选同一文件；移动弹窗 `<select id="conflictPolicy">` 切目录后保持当前选中策略；移除重复 `document.onkeydown` 并支持 `Escape` 关闭流量限制弹窗；`copyImageFormat()` 统一复用 `writeClipboard()` 回退；移动端抽屉退出登录调用 `closeDrawer()` 并清理客户端状态；网盘/图床操作弹窗提交按钮增加防重复提交保护。
+- `9d982c8`（测试加固）：消除 `tests/test_app.py` 中 `test_02` 下载统计读写的时序竞态（改用有界轮询），并新增 `test_10_root_guards_input_validation_and_public_method_gate`。
+
+将精确开发提交 `9d982c8` 部署到独立测试机（保留 `v1.9.1` Tag 便于对照和回滚）后完成全量回归：10/10 HTTP/SQLite 回归、10 场景模拟真人点击测试（0 缺陷、0 页面错误）以及官方全部三套 Playwright Chromium 验收脚本（`ui_regression_acceptance.mjs`、`file_management_acceptance.mjs`、`browser_acceptance.mjs`，页面错误均为 0）全部通过。测试临时文件、图片和目录已清理，SQLite `integrity_check=ok`。未修改 `main`、未移动 `v1.9.1` Tag，也未创建新正式 Release。

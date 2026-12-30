@@ -79,7 +79,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest -v tests/test_app.py
 ```
 
-前端、上传或移动端变更还需运行 `tests/browser_acceptance.mjs`。排序、移动、数据库或分享变更还必须运行 `tests/file_management_acceptance.mjs`；空状态、移动分享或分享页变更还需运行 `tests/ui_regression_acceptance.mjs`。具体环境见 `docs/TESTING.md`。下载统计测试存在已记录的时序敏感性，不能通过删除断言掩盖，见 `docs/KNOWN_ISSUES.md`。
+前端、上传或移动端变更还需运行 `tests/browser_acceptance.mjs`。排序、移动、数据库或分享变更还必须运行 `tests/file_management_acceptance.mjs`；空状态、移动分享或分享页变更还需运行 `tests/ui_regression_acceptance.mjs`。具体环境见 `docs/TESTING.md`。下载统计测试在 `v1.9.1` 中存在时序敏感性（开发分支 `codex/antigravity-audit-v1.9.1` 已改为有界轮询），不得通过删除断言掩盖，见 `docs/KNOWN_ISSUES.md`。
 
 ## 发布规则
 

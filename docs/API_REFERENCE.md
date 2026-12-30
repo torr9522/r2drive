@@ -2,7 +2,7 @@
 
 ## 通用约定
 
-- JSON 请求：`Content-Type: application/json`，最大 1 MiB。
+- JSON 请求：`Content-Type: application/json`，最大 1 MiB；请求体必须为 JSON 对象（非对象在开发分支 `c52b2d5` 起明确返回 400）。
 - 上传：`multipart/form-data`，字段 `folderId`（可省略，默认 `root`）和且仅一个 `file`。
 - 成功通常返回 200；错误返回 JSON `{"error":"消息"}`。
 - 除状态、初始化、登录、登出和公开分享外，API 都要求 `r2_drive_session` Cookie。
@@ -70,7 +70,7 @@
 | GET/HEAD | `/share/folder/<token>` | 文件夹 HTML，可用 `?folderId=` 浏览分享根目录的后代 |
 | GET/HEAD | `/share/folder/<token>/file/<file-id>/download` | 仅允许分享根目录后代中的 `drive` 文件 |
 
-文件和文件夹分享 HTML 路由对其他 Method 返回 405。`/public/` 当前没有显式 Method gate，支持并依赖的契约仍只有 GET/HEAD；调用方不得依赖其他 Method 的现状。失效或不匹配返回 404。
+文件和文件夹分享 HTML 路由对其他 Method 返回 405。`/public/` 在 `v1.9.1` 中缺少显式 Method gate，开发分支 `codex/antigravity-audit-v1.9.1`（`c52b2d5`）已补齐显式 `GET/HEAD` 限制（其他方法返回 405）；同时 `PATCH /api/drive/folders/root`、`PATCH /api/drive/folders/root/public` 与 `PATCH /api/image-host/folders/root` 明确返回 400。失效或不匹配返回 404。
 
 ## DTO
 

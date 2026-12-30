@@ -71,6 +71,6 @@ node tests/ui_regression_acceptance.mjs
 
 详细手工用例见 [testing/regression-cases.md](testing/regression-cases.md)。
 
-## 已知时序问题
+## 已知时序问题与回归扩展
 
-`test_02_drive_upload_folder_and_range_statistics` 在完整响应 `read()` 后立即读取统计。服务线程在 `send_file()` 的 `finally` 中写统计，某些调度环境下查询会先发生，导致测试失败并使依赖它的后续测试连锁错误。真实生产 HTTPS 通过短轮询确认最终统计正确。修复测试时应等待目标计数（有上限超时），不能删除统计断言或在产品代码中人为 sleep。
+`test_02_drive_upload_folder_and_range_statistics` 在 `v1.9.1` 中于响应 `read()` 后立即读取统计，可能在 `send_file()` 的 `finally` 提交前抢先读取。开发分支 `codex/antigravity-audit-v1.9.1`（`9d982c8`）已改为有界轮询等待目标计数，并新增 `test_10_root_guards_input_validation_and_public_method_gate` 覆盖 `root` 目录 `PATCH` 400 保护、非对象 JSON/非字符串名称 400 校验及 `/public/` 非 `GET/HEAD` 405 门禁。
