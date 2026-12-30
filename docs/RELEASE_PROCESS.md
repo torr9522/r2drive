@@ -75,3 +75,10 @@ git rev-parse 'vX.Y.Z^{}'
 
 - 生产升级前优先使用 `tools/dxwp_backup.py backup` 创建带 SHA256 清单的 SQLite Online Backup 一致性快照，并在升级后运行 `tools/dxwp_audit.py` 确认 `schema_migrations` 到达最新版本且异常数为 `0`。
 - 禁止为升级或测试自动开启 cron / systemd timer 定时备份。
+
+## 版本号进位规则（ADR-0019）
+
+- 版本格式：`v主版本.次版本.补丁版本`（如 `v1.8.3 -> v1.9.0 -> v1.9.1 -> v2.0.0 -> v2.0.1 / v2.1.0`）。
+- 当次版本达到 `9` 后，下一次功能升级直接进位主版本并将次版本归零（不发布 `v1.10.0`）。
+- 仅发布正式 annotated tag，不发布 beta/alpha/rc 预发布标签。
+- 主版本进位不改变向后兼容红线：必须继续兼容旧库增量迁移、原文件 ID、`storage_path`、分享 Token、统计/限额与四类历史公开路径。

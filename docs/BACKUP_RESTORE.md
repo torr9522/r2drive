@@ -4,7 +4,7 @@
 
 ## 一、创建手动完整备份
 
-使用仓库内置的标准库工具 `tools/dxwp_backup.py`（基于 SQLite Online Backup API，安全处理 WAL 并计算全量 SHA256 清单）：
+使用仓库内置的标准库工具 `tools/dxwp_backup.py`（采用跨进程 `fcntl.flock` 读写协调锁 + SQLite Online Backup API 实现点时间一致快照：应用写操作持 `LOCK_SH`，备份仅在数据库快照与存储实体暂存窗口持 `LOCK_EX`，随后立即释放锁再完成 SHA256 清单与压缩打包，无需停服或外部队列）：
 
 ```bash
 /opt/r2-drive/.venv/bin/python /opt/r2-drive/tools/dxwp_backup.py backup \

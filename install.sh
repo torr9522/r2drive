@@ -7,9 +7,11 @@ DATA_DIR="${R2_DRIVE_DATA_DIR:-$APP_DIR/data}"
 SERVICE_NAME="${R2_DRIVE_SERVICE_NAME:-r2-drive}"
 APP_HOST="${R2_DRIVE_HOST:-127.0.0.1}"
 APP_PORT="${R2_DRIVE_PORT:-8090}"
+SITE_NAME="${R2_DRIVE_SITE_NAME:-dx-wp}"
 CADDYFILE_PATH="${R2_DRIVE_CADDYFILE:-/etc/caddy/Caddyfile}"
 CADDY_SITE_DIR="${R2_DRIVE_CADDY_SITE_DIR:-/etc/caddy/sites-enabled}"
 SYSTEMD_DIR="${R2_DRIVE_SYSTEMD_DIR:-/etc/systemd/system}"
+SKIP_CADDY="${R2_DRIVE_SKIP_CADDY:-0}"
 DRY_RUN="${R2_DRIVE_INSTALL_DRY_RUN:-0}"
 ASSUME_YES="${R2_DRIVE_ASSUME_YES:-0}"
 DOMAIN="${R2_DRIVE_DOMAIN:-}"
@@ -44,6 +46,9 @@ run() {
 }
 
 need_root() {
+    if [ "$DRY_RUN" = "1" ]; then
+        return
+    fi
     if [ "$(id -u)" -ne 0 ]; then
         fail "请使用 root 用户执行安装脚本"
     fi
@@ -66,6 +71,9 @@ check_debian() {
 }
 
 prompt_domain() {
+    if [ "$SKIP_CADDY" = "1" ] && [ -z "$DOMAIN" ]; then
+        return
+    fi
     if [ -n "$DOMAIN" ]; then
         return
     fi
@@ -85,8 +93,26 @@ prompt_domain() {
     fi
 }
 
+check_port_conflicts() {
+    if [ "$DRY_RUN" = "1" ] || ! command -v ss >/dev/null 2>&1; then
+        return
+    fi
+    local app_listeners
+    app_listeners="$(ss -ltnp 2>/dev/null | awk -v p=":$APP_PORT" '$4 ~ p"$" {print}' || true)"
+    if [ -n "$app_listeners" ] && ! printf '%s\n' "$app_listeners" | grep -q 'python'; then
+        fail "端口 $APP_PORT 已被其他进程占用。为避免影响现有服务，请设置 R2_DRIVE_PORT=<空闲端口> 后重试：$app_listeners"
+    fi
+    if [ "$SKIP_CADDY" != "1" ]; then
+        local web_listeners
+        web_listeners="$(ss -ltnp 2>/dev/null | awk '$4 ~ /:80$/ || $4 ~ /:443$/ {print}' || true)"
+        if [ -n "$web_listeners" ] && printf '%s\n' "$web_listeners" | grep -vq 'caddy'; then
+            fail "80 或 443 端口已被非 Caddy 进程占用。本脚本不会强制停止现有 Web/代理服务；请先复用现有反向代理并传入 R2_DRIVE_SKIP_CADDY=1 重试：$web_listeners"
+        fi
+    fi
+}
+
 install_caddy_repo_if_needed() {
-    if apt-cache show caddy >/dev/null 2>&1; then
+    if command -v caddy >/dev/null 2>&1 || apt-cache show caddy >/dev/null 2>&1; then
         return
     fi
     log "当前 APT 源未找到 caddy，添加 Caddy 官方 Debian 源"
@@ -104,11 +130,19 @@ install_caddy_repo_if_needed() {
 }
 
 install_dependencies() {
-    log "安装依赖：git python3 python3-venv caddy"
+    log "安装基础依赖：git python3 python3-venv curl ca-certificates"
     run apt-get update
     run apt-get install -y git python3 python3-venv curl ca-certificates
-    install_caddy_repo_if_needed
-    run apt-get install -y caddy
+    if [ "$SKIP_CADDY" != "1" ]; then
+        if ! command -v caddy >/dev/null 2>&1; then
+            install_caddy_repo_if_needed
+            run apt-get install -y caddy
+        else
+            log "检测到已安装 Caddy，跳过重复安装"
+        fi
+    else
+        log "已设置 R2_DRIVE_SKIP_CADDY=1，跳过 Caddy 安装与配置"
+    fi
 }
 
 confirm_update_existing_repo() {
@@ -143,14 +177,21 @@ fetch_source() {
 
 validate_version_name() {
     if [ -n "$REQUESTED_VERSION" ] && [[ ! "$REQUESTED_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        fail "版本必须是正式版本 tag（例如 v1.8.1），不接受 RC、alpha、beta 或 dev tag：$REQUESTED_VERSION"
+        fail "版本必须是正式版本 tag（例如 v2.0.0），不接受 RC、alpha、beta 或 dev tag：$REQUESTED_VERSION"
     fi
 }
 
 select_version() {
     validate_version_name
     if [ "$DRY_RUN" = "1" ] && [ ! -d "$APP_DIR/.git" ]; then
-        VERSION="${REQUESTED_VERSION:-<latest vX.Y.Z tag>}"
+        if [ -n "$REQUESTED_VERSION" ]; then
+            VERSION="$REQUESTED_VERSION"
+        else
+            VERSION="$(git ls-remote --tags --refs "$REPO_URL" 'refs/tags/v*' 2>/dev/null \
+                | awk -F/ '$NF ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ {print $NF}' \
+                | sort -V | tail -n 1 || true)"
+            VERSION="${VERSION:-<latest vX.Y.Z tag>}"
+        fi
         log "[DRY-RUN] 将从 GitHub vX.Y.Z tag 选择版本：$VERSION"
         return
     fi
@@ -182,7 +223,7 @@ checkout_version() {
 }
 
 check_python() {
-    log "检查 Python 应用"
+    log "检查 Python 应用与运维工具"
     run python3 -m venv "$APP_DIR/.venv"
     run "$APP_DIR/.venv/bin/python" -m pip install --upgrade pip
     if [ -s "$APP_DIR/requirements.txt" ]; then
@@ -191,6 +232,45 @@ check_python() {
         log "requirements.txt 为空，跳过 pip 依赖安装"
     fi
     run "$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR/app.py"
+    if [ -f "$APP_DIR/tools/dxwp_audit.py" ]; then
+        run "$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR/tools/dxwp_audit.py"
+    fi
+    if [ -f "$APP_DIR/tools/dxwp_backup.py" ]; then
+        run "$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR/tools/dxwp_backup.py"
+    fi
+}
+
+render_service_file() {
+    local dst="$1"
+    cat > "$dst" <<EOF
+[Unit]
+Description=dx-wp Personal Cloud Drive (R2 Drive)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=r2-drive
+Group=r2-drive
+WorkingDirectory=$APP_DIR
+Environment=R2_DRIVE_DATA=$DATA_DIR
+Environment=R2_DRIVE_HOST=$APP_HOST
+Environment=R2_DRIVE_PORT=$APP_PORT
+Environment=R2_DRIVE_SITE_NAME=$SITE_NAME
+ExecStart=$APP_DIR/.venv/bin/python $APP_DIR/app.py
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$DATA_DIR
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 0644 "$dst"
 }
 
 verify_service() {
@@ -199,6 +279,9 @@ verify_service() {
 }
 
 write_caddyfile() {
+    if [ "$SKIP_CADDY" = "1" ]; then
+        return
+    fi
     local site_path="$CADDY_SITE_DIR/$SERVICE_NAME.caddy"
     local import_line="import $CADDY_SITE_DIR/*"
     log "生成独立 Caddy 站点配置：$site_path"
@@ -211,11 +294,6 @@ write_caddyfile() {
 $DOMAIN {
     encode zstd gzip
     reverse_proxy $APP_HOST:$APP_PORT
-
-    header {
-        X-Content-Type-Options nosniff
-        Referrer-Policy strict-origin-when-cross-origin
-    }
 }
 EOF
         return
@@ -234,11 +312,6 @@ EOF
 $DOMAIN {
     encode zstd gzip
     reverse_proxy $APP_HOST:$APP_PORT
-
-    header {
-        X-Content-Type-Options nosniff
-        Referrer-Policy strict-origin-when-cross-origin
-    }
 }
 EOF
     chmod 0644 "$CADDYFILE_PATH" "$site_path"
@@ -252,12 +325,12 @@ install_systemd_service() {
         if [ -e "$service_path" ]; then
             log "将备份已有 systemd 服务：$service_path.bak-YYYYmmddHHMMSS"
         fi
-        log "将复制 $APP_DIR/deploy/r2-drive.service 到 $service_path"
+        log "将写入 $service_path (APP_DIR=$APP_DIR DATA_DIR=$DATA_DIR HOST=$APP_HOST:$APP_PORT SITE_NAME=$SITE_NAME)"
     else
         if [ -e "$service_path" ]; then
             cp "$service_path" "$service_path.bak-$(date +%Y%m%d%H%M%S)"
         fi
-        cp "$APP_DIR/deploy/r2-drive.service" "$service_path"
+        render_service_file "$service_path"
     fi
     run systemctl daemon-reload
     run systemctl enable --now "$SERVICE_NAME"
@@ -285,6 +358,9 @@ domain_ips() {
 }
 
 check_dns() {
+    if [ "$SKIP_CADDY" = "1" ] || [ -z "$DOMAIN" ]; then
+        return
+    fi
     log "检查 DNS 解析"
     mapfile -t resolved < <(domain_ips)
     mapfile -t local_ips < <(server_public_ips)
@@ -305,15 +381,26 @@ check_dns() {
     warn "DNS 解析结果未匹配当前服务器 IP，Caddy 可能无法签发 HTTPS 证书。"
 }
 
-restart_caddy() {
-    log "验证并启动 Caddy"
+reload_caddy() {
+    if [ "$SKIP_CADDY" = "1" ]; then
+        return
+    fi
+    log "验证并加载 Caddy"
     run caddy validate --config "$CADDYFILE_PATH"
-    run systemctl restart caddy
+    if [ "$DRY_RUN" = "1" ]; then
+        log "[DRY-RUN] 将平滑 reload（已运行）或 enable --now（未运行）caddy"
+        return
+    fi
+    if systemctl is-active --quiet caddy; then
+        systemctl reload caddy
+    else
+        systemctl enable --now caddy
+    fi
 }
 
 print_certificate_status() {
-    if [ "$DRY_RUN" = "1" ]; then
-        log "跳过证书检查（dry-run）"
+    if [ "$DRY_RUN" = "1" ] || [ "$SKIP_CADDY" = "1" ] || [ -z "$DOMAIN" ]; then
+        log "跳过证书检查"
         return
     fi
     log "检查 HTTPS 证书"
@@ -337,7 +424,7 @@ print_summary() {
     cat <<EOF
 ================================
 
-R2 Drive installed successfully
+dx-wp (R2 Drive) installed successfully
 
 Version:
 $VERSION
@@ -348,11 +435,21 @@ $commit
 App path:
 $APP_DIR
 
+Data path:
+$DATA_DIR
+
+Listen:
+$APP_HOST:$APP_PORT
+
 Domain:
-https://$DOMAIN
+${DOMAIN:+https://$DOMAIN}
 
 Service:
 $service_state
+
+Tools:
+$APP_DIR/tools/dxwp_audit.py
+$APP_DIR/tools/dxwp_backup.py
 
 ================================
 EOF
@@ -362,6 +459,7 @@ main() {
     need_root
     check_debian
     prompt_domain
+    check_port_conflicts
     install_dependencies
     fetch_source
     select_version
@@ -372,7 +470,7 @@ main() {
     verify_service
     install_systemd_service
     check_dns
-    restart_caddy
+    reload_caddy
     print_certificate_status
     print_summary
 }

@@ -160,6 +160,14 @@ SQLite 没有独立 schema 版本表。当前结构由 `init_db()` 创建并用 
   - 全部 8 套 Playwright 套件（`round4_hardening_acceptance`、`dx_wp_design_acceptance`、`ui_regression_acceptance` Chromium & WebKit、`file_management_acceptance`、`browser_acceptance`、`round2_acceptance`、`human_click_audit` 10 场景）：全绿 PASS（涵盖 Chromium、Firefox 135、Playwright WebKit 18.4）
 - 如实标注设备缺口：当前环境无物理 iPhone、物理 Android 或已授权 Android 云手机，`iPhone Google Chrome`、`Android Google Chrome` 与 `Android 云手机 Google Chrome` 均明确记录为 `NOT_TESTED`
 
+### v2.0.0 发布准备与备份并发一致性补验（2026-12-30）
+
+- 发布分支：`codex/release-v2.0.0`（继承全部前四轮 25 个提交与 3 套冻结基线）
+- 版本规则：按用户自定义规则 `v1.9.1 -> v2.0.0`（次版本达 9 后进位主版本并归零次版本，保持 100% 向后兼容，见 ADR-0019）
+- 备份并发一致性：为 `app.py` 与 `tools/dxwp_backup.py` 增加跨进程 `fcntl.flock`（`LOCK_SH` / `LOCK_EX`）点时间快照协调，并新增 `test_16_backup_concurrency_consistency` 覆盖 Scenarios A–K（静止、并发上传/删除/移动/重命名/建删目录/分享切换/下载统计/排序、异常中断与空间不足），单元测试扩至 **16/16 PASS**
+- 安装脚本加固：`install.sh` 新增 `R2_DRIVE_SKIP_CADDY=1`、非破坏性 80/443 与 `APP_PORT` 冲突预检、自定义端口/站名渲染至 systemd、Caddy 平滑 `reload` 与 `tools/` 编译校验；新增 `CHANGELOG.md` 与 `APP_VERSION = "v2.0.0"`
+- 生产服务器 `43.161.235.65` 在本提交时尚未升级，仍如实保持 `v1.9.1`
+
 ## 已知问题和未完成项
 
 - 下载统计隔离测试时序敏感问题已在 `codex/antigravity-audit-v1.9.1` 分支提交 `9d982c8` 中通过有界轮询修复（正式 `v1.9.1` Tag 尚未包含）。

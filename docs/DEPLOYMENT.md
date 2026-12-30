@@ -78,3 +78,9 @@ journalctl -u r2-drive -n 100 --no-pager
 ## 回滚
 
 代码回滚只能 checkout 已验证旧 Tag；数据必须使用升级前成套备份恢复。先阅读 [RELEASE_PROCESS.md](RELEASE_PROCESS.md) 的回滚限制，避免旧程序写入新 schema。
+
+## 与现有服务（x-ui / Xray / Nginx / 共享 Caddy）安全共存（v2.0.0 起）
+
+- `install.sh` 默认会预检 `APP_PORT`（默认 8090）与 80/443 端口；若 80/443 已被非 Caddy 进程占用，脚本会安全退出而绝不停止或修改现有服务。
+- 若服务器已运行 Nginx 或其他反向代理，请传入 `R2_DRIVE_SKIP_CADDY=1`（及必要时 `R2_DRIVE_PORT=<空闲端口>`）仅部署 `dx-wp` 本地回环服务，再在现有反向代理中为新域名添加独立虚拟主机与 HTTPS 证书。
+- 若服务器已运行 Caddy，`install.sh` 仅写入独立片段并执行平滑 `systemctl reload caddy`，不覆盖既有全局 `Caddyfile` 或其他站点证书。

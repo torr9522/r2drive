@@ -2,7 +2,7 @@
 
 `dx-wp`（原名 R2 Drive Personal Edition，GitHub 仓库与运行层保持 `torr9522/r2drive` / `r2-drive` 兼容）是面向单一所有者的小型自托管网盘和图床。它使用原生浏览器前端、统一内联线性 SVG 设计系统、Python HTTP 服务、SQLite 元数据和本地文件系统，不依赖前端构建链或外部 CDN。
 
-当前正式发布基线为 **v1.9.1**（本地 `codex/dx-wp-hardening-and-acceptance` / `freeze/dx-wp-round4-accepted` 已完成第四轮 `dx-wp` 品牌视觉统一、CSRF 与登录限速加固、同名冲突统一、Schema 迁移、只读巡检及手动灾备工具验收，待授权合并发布为 `v1.10.0` 候选）。正式安装脚本默认选择远程最新的 `vX.Y.Z` annotated tag，不直接部署 `main`。
+当前发布候选版本为 **v2.0.0**（基于 `v1.9.1` 四轮持续研发并按项目版本进位规则升级，完整兼容旧数据库与历史分享链接）。正式安装脚本默认选择远程最新的 `vX.Y.Z` annotated tag，不直接部署 `main`。
 
 ## 能力
 
@@ -54,6 +54,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/instal
 - [API](docs/API_REFERENCE.md)、[数据库](docs/DATABASE.md)与[存储](docs/STORAGE.md)
 - [开发](docs/DEVELOPMENT_GUIDE.md)、[测试](docs/TESTING.md)与[发布](docs/RELEASE_PROCESS.md)
 - [部署](docs/DEPLOYMENT.md)、[运维](docs/OPERATIONS.md)与[备份恢复](docs/BACKUP_RESTORE.md)
-- [开发历史](docs/DEVELOPMENT_HISTORY.md)与[技术决策](docs/TECHNICAL_DECISIONS.md)
+- [变更日志](CHANGELOG.md)、[开发历史](docs/DEVELOPMENT_HISTORY.md)与[技术决策](docs/TECHNICAL_DECISIONS.md)
 
 开始修改前请阅读 [AGENTS.md](AGENTS.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。兼容路径、数据库 ID、分享 Token 和上传队列行为均属于稳定契约。

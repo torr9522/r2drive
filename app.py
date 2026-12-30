@@ -26,6 +26,7 @@ BASE_DIR = os.environ.get("R2_DRIVE_DATA", "/opt/r2-drive/data")
 SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "drive.sqlite3")
 STORAGE_DIR = os.path.join(BASE_DIR, "storage")
+APP_VERSION = "v2.0.0"
 SITE_NAME = os.environ.get("R2_DRIVE_SITE_NAME", "dx-wp")
 FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -879,7 +880,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET" and path == "/api/status":
             with db() as conn:
                 count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-            return self.json({"initialized": count > 0, "siteName": SITE_NAME})
+            return self.json({"initialized": count > 0, "siteName": SITE_NAME, "version": APP_VERSION})
         if self.command == "POST" and path == "/api/initialize":
             self.verify_same_origin()
             with write_guard():

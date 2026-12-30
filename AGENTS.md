@@ -88,7 +88,7 @@ python3 -m venv .venv
 
 ## 发布规则
 
-- 正式版本只使用 `vX.Y.Z` annotated tag。
+- 正式版本只使用 `vX.Y.Z` annotated tag，采用项目自定义进位规则：次版本达到 `9` 后下一次功能升级进位主版本并归零次版本（如 `v1.9.1 -> v2.0.0`，后续补丁 `v2.0.1`、功能 `v2.1.0`）；主版本进位不得破坏历史数据、API 与分享链接兼容（见 ADR-0019）。
 - 禁止移动、覆盖历史 Tag，禁止 `git push --tags`。
 - 发布前确认 worktree clean、远程 `main` 未漂移、迁移和回归通过。
 - 安装脚本必须明确解析到目标 Tag 的 peeled commit。
