@@ -1037,5 +1037,189 @@ class R2DriveHttpTests(unittest.TestCase):
                     dst_proc.stderr.close()
 
 
+
+    def test_16_backup_concurrency_consistency(self):
+        import base64, hashlib, threading
+        png_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        with tempfile.TemporaryDirectory() as base_tmp:
+            base_p = Path(base_tmp)
+            src_dir = base_p / "src-data"
+            bak_dir = base_p / "backups"
+            bak_dir.mkdir()
+
+            def start_inst(data_dir, port):
+                env = os.environ.copy()
+                env.update(R2_DRIVE_DATA=str(data_dir), R2_DRIVE_HOST="127.0.0.1", R2_DRIVE_PORT=str(port))
+                p = subprocess.Popen([sys.executable, "app.py"], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                dl = time.time() + 10
+                while time.time() < dl:
+                    try:
+                        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                        c.request("GET", "/api/status")
+                        if c.getresponse().status == 200:
+                            c.close()
+                            return p
+                        c.close()
+                    except OSError:
+                        time.sleep(0.05)
+                p.terminate()
+                raise RuntimeError(f"port {port} failed to start")
+
+            def call(port, method, path, body=None, headers=None):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                c.request(method, path, body=body, headers=headers or {})
+                r = c.getresponse()
+                raw = r.read()
+                rh = {k.lower(): v for k, v in r.getheaders()}
+                c.close()
+                return r.status, rh, raw
+
+            def mp_up(port, cookie, csrf, ep, fname, data, ctype, fid="root"):
+                b = "----conc-" + uuid.uuid4().hex
+                body = (
+                    f"--{b}\r\nContent-Disposition: form-data; name=\"folderId\"\r\n\r\n{fid}\r\n"
+                    f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\n"
+                    f"Content-Type: {ctype}\r\n\r\n"
+                ).encode() + data + f"\r\n--{b}--\r\n".encode()
+                return call(port, "POST", ep, body, {"Content-Type": f"multipart/form-data; boundary={b}", "Cookie": cookie, "X-CSRF-Token": csrf})
+
+            def verify_restore_full(bak_file, restore_dir, port_check, pw):
+                res_p = subprocess.run(
+                    [sys.executable, str(ROOT / "tools" / "dxwp_backup.py"), "restore", "--backup", str(bak_file), "--target-dir", str(restore_dir)],
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertTrue(json.loads(res_p.stdout)["ok"])
+                aud_p = subprocess.run(
+                    [sys.executable, str(ROOT / "tools" / "dxwp_audit.py"), "--data-dir", str(restore_dir), "--json"],
+                    capture_output=True, text=True, check=True,
+                )
+                aud = json.loads(aud_p.stdout)
+                self.assertEqual(aud["totalIssues"], 0, f"restored audit failed: {aud}")
+                p = start_inst(restore_dir, port_check)
+                try:
+                    s, rh, raw = call(port_check, "POST", "/api/login", json.dumps({"username": "concadmin", "password": pw}).encode(), {"Content-Type": "application/json"})
+                    self.assertEqual(s, 200)
+                    ck = rh["set-cookie"].split(";", 1)[0]
+                    _, _, fl = call(port_check, "GET", "/api/drive/files?folderId=root", headers={"Cookie": ck})
+                    self.assertEqual(s, 200)
+                    return json.loads(fl)
+                finally:
+                    p.terminate()
+                    p.wait(timeout=5)
+                    if p.stdout: p.stdout.close()
+                    if p.stderr: p.stderr.close()
+
+            pw = secrets.token_urlsafe(16)
+            src_proc = start_inst(src_dir, 18096)
+            try:
+                s, rh, raw = call(18096, "POST", "/api/initialize", json.dumps({"username": "concadmin", "password": pw}).encode(), {"Content-Type": "application/json"})
+                self.assertEqual(s, 200)
+                cookie = rh["set-cookie"].split(";", 1)[0]
+                csrf = json.loads(raw)["csrfToken"]
+                ah = {"Content-Type": "application/json", "Cookie": cookie, "X-CSRF-Token": csrf}
+
+                # Prepare rich dataset
+                _, _, d1r = call(18096, "POST", "/api/drive/folders", json.dumps({"name": "归档目录", "parentId": "root"}).encode(), ah)
+                d1 = json.loads(d1r)
+                _, _, d2r = call(18096, "POST", "/api/drive/folders", json.dumps({"name": "临时删目录", "parentId": "root"}).encode(), ah)
+                d2 = json.loads(d2r)
+                _, _, f_keep_r = mp_up(18096, cookie, csrf, "/api/upload", "中文 & 特殊.txt", b"keep-payload-12345", "text/plain")
+                f_keep = json.loads(f_keep_r)
+                _, _, f_del_r = mp_up(18096, cookie, csrf, "/api/upload", "to-delete-mid-backup.txt", b"delete-me-mid-backup", "text/plain")
+                f_del = json.loads(f_del_r)
+                _, _, f_mv_r = mp_up(18096, cookie, csrf, "/api/upload", "to-move.txt", b"move-payload", "text/plain")
+                f_mv = json.loads(f_mv_r)
+                _, _, f_ren_r = mp_up(18096, cookie, csrf, "/api/upload", "to-rename.txt", b"rename-payload", "text/plain")
+                f_ren = json.loads(f_ren_r)
+                _, _, f_priv_r = mp_up(18096, cookie, csrf, "/api/upload", "private-toggle.txt", b"priv-payload", "text/plain")
+                f_priv = json.loads(f_priv_r)
+                call(18096, "PATCH", f"/api/drive/files/{f_priv['id']}/public", json.dumps({"isPublic": False}).encode(), ah)
+                call(18096, "PATCH", f"/api/drive/files/{f_keep['id']}", json.dumps({"downloadLimitBytes": 40960}).encode(), ah)
+                mp_up(18096, cookie, csrf, "/api/image-host/upload", "conc.png", png_bytes, "image/png")
+
+                # Scenario A: Static backup + independent restore
+                bak_a = bak_dir / "bak_a.tar.gz"
+                pa = subprocess.run([sys.executable, str(ROOT / "tools" / "dxwp_backup.py"), "backup", "--data-dir", str(src_dir), "--output", str(bak_a)], capture_output=True, text=True, check=True)
+                self.assertTrue(json.loads(pa.stdout)["ok"])
+                verify_restore_full(bak_a, base_p / "restore_a", 18097, pw)
+
+                # Scenarios B-I: Concurrent mutations overlapping exact snapshot window (hook delay 250ms inside LOCK_EX)
+                bak_conc = bak_dir / "bak_conc.tar.gz"
+                bak_env = os.environ.copy()
+                bak_env["DXWP_BACKUP_HOOK_AFTER_DB_MS"] = "250"
+                bak_res = {}
+                mut_errors = []
+
+                def run_backup():
+                    r = subprocess.run(
+                        [sys.executable, str(ROOT / "tools" / "dxwp_backup.py"), "backup", "--data-dir", str(src_dir), "--output", str(bak_conc)],
+                        capture_output=True, text=True, env=bak_env,
+                    )
+                    bak_res["rc"] = r.returncode
+                    bak_res["out"] = r.stdout
+                    bak_res["err"] = r.stderr
+
+                def run_mutations():
+                    # Delay 60ms so backup has acquired LOCK_EX and completed SQLite snapshot, now waiting inside hook window!
+                    time.sleep(0.06)
+                    ops = [
+                        ("B_upload", lambda: mp_up(18096, cookie, csrf, "/api/upload", "concurrent-up.txt", b"new-upload-data", "text/plain")[0]),
+                        ("C_delete", lambda: call(18096, "DELETE", f"/api/drive/files/{f_del['id']}", headers=ah)[0]),
+                        ("D_move", lambda: call(18096, "POST", "/api/items/move", json.dumps({"category": "drive", "folderId": d1["id"], "conflictPolicy": "cancel", "items": [{"type": "file", "id": f_mv["id"]}]}).encode(), ah)[0]),
+                        ("E_rename", lambda: call(18096, "PATCH", f"/api/drive/files/{f_ren['id']}", json.dumps({"name": "renamed-concurrent.txt"}).encode(), ah)[0]),
+                        ("F_dir_create_del", lambda: (call(18096, "POST", "/api/drive/folders", json.dumps({"name": "并发新建目录", "parentId": "root"}).encode(), ah)[0], call(18096, "DELETE", f"/api/drive/folders/{d2['id']}", headers=ah)[0])[1]),
+                        ("G_share_toggle", lambda: call(18096, "PATCH", f"/api/drive/files/{f_priv['id']}/public", json.dumps({"isPublic": True}).encode(), ah)[0]),
+                        ("H_download_stat", lambda: call(18096, "GET", url_path(f_keep["publicUrl"]))[0]),
+                        ("I_reorder", lambda: call(18096, "POST", "/api/items/reorder", json.dumps({"category": "drive", "itemType": "folder", "parentId": "root", "ids": [f["id"] for f in reversed(json.loads(call(18096, "GET", "/api/drive/folders", headers={"Cookie": cookie})[2]))]}).encode(), ah)[0]),
+                    ]
+                    for label, fn in ops:
+                        st = fn()
+                        if st != 200:
+                            mut_errors.append((label, st))
+
+                t_bak = threading.Thread(target=run_backup)
+                t_mut = threading.Thread(target=run_mutations)
+                t_bak.start()
+                t_mut.start()
+                t_bak.join(timeout=30)
+                t_mut.join(timeout=30)
+
+                self.assertEqual(bak_res.get("rc"), 0, f"concurrent backup failed: {bak_res}")
+                self.assertEqual(mut_errors, [], f"concurrent mutations failed: {mut_errors}")
+                bak_info = json.loads(bak_res["out"])
+                self.assertEqual(bak_info["consistencyModel"], "cross-process-flock-point-in-time")
+                # Restore concurrent backup to blank dir -> MUST have 0 anomalies (consistent point-in-time snapshot!)
+                verify_restore_full(bak_conc, base_p / "restore_conc", 18097, pw)
+
+                # Scenario J: Simulated mid-backup abort leaves previous valid backup intact & zero .tmp residue
+                prev_sha = hashlib.sha256(bak_conc.read_bytes()).hexdigest()
+                abort_env = os.environ.copy()
+                abort_env["DXWP_BACKUP_SIMULATE_ABORT"] = "1"
+                p_abort = subprocess.run(
+                    [sys.executable, str(ROOT / "tools" / "dxwp_backup.py"), "backup", "--data-dir", str(src_dir), "--output", str(bak_conc)],
+                    capture_output=True, text=True, env=abort_env,
+                )
+                self.assertNotEqual(p_abort.returncode, 0)
+                self.assertEqual(hashlib.sha256(bak_conc.read_bytes()).hexdigest(), prev_sha)
+                self.assertEqual(list(bak_dir.glob("*.tmp")), [])
+                self.assertEqual(list(bak_dir.glob("dxwp-backup-stage-*")), [])
+
+                # Scenario K: Insufficient free space fails cleanly without touching previous backup
+                low_env = os.environ.copy()
+                low_env["DXWP_BACKUP_MIN_FREE_BYTES"] = str(10**18)
+                p_low = subprocess.run(
+                    [sys.executable, str(ROOT / "tools" / "dxwp_backup.py"), "backup", "--data-dir", str(src_dir), "--output", str(bak_conc)],
+                    capture_output=True, text=True, env=low_env,
+                )
+                self.assertNotEqual(p_low.returncode, 0)
+                self.assertIn("剩余空间不足", p_low.stderr + p_low.stdout)
+                self.assertEqual(hashlib.sha256(bak_conc.read_bytes()).hexdigest(), prev_sha)
+            finally:
+                src_proc.terminate()
+                src_proc.wait(timeout=5)
+                if src_proc.stdout: src_proc.stdout.close()
+                if src_proc.stderr: src_proc.stderr.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

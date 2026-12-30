@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import html
@@ -761,6 +763,21 @@ def init_db():
             conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
 
 
+@contextlib.contextmanager
+def write_guard():
+    os.makedirs(BASE_DIR, exist_ok=True)
+    lock_path = os.path.join(BASE_DIR, ".dxwp-write.lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def db():
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
@@ -865,7 +882,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"initialized": count > 0, "siteName": SITE_NAME})
         if self.command == "POST" and path == "/api/initialize":
             self.verify_same_origin()
-            return self.initialize()
+            with write_guard():
+                return self.initialize()
         if self.command == "POST" and path == "/api/login":
             self.verify_same_origin()
             return self.login()
@@ -875,6 +893,11 @@ class Handler(BaseHTTPRequestHandler):
         user = self.require_auth()
         if self.command in ("POST", "PUT", "PATCH", "DELETE"):
             self.verify_csrf(user)
+            with write_guard():
+                return self._api_authed(user, path, parsed)
+        return self._api_authed(user, path, parsed)
+
+    def _api_authed(self, user, path, parsed):
         if self.command == "GET" and path == "/api/me":
             hdrs = []
             if not self.csrf_cookie():
@@ -2242,11 +2265,12 @@ def record_download(file_id, sent_bytes, completed):
     sent_bytes = max(0, int(sent_bytes or 0))
     if sent_bytes <= 0 and not completed:
         return
-    with db() as conn:
-        conn.execute(
-            "UPDATE files SET download_count = COALESCE(download_count, 0) + ?, download_bytes = COALESCE(download_bytes, 0) + ? WHERE id = ?",
-            (1 if completed else 0, sent_bytes, file_id),
-        )
+    with write_guard():
+        with db() as conn:
+            conn.execute(
+                "UPDATE files SET download_count = COALESCE(download_count, 0) + ?, download_bytes = COALESCE(download_bytes, 0) + ? WHERE id = ?",
+                (1 if completed else 0, sent_bytes, file_id),
+            )
 
 
 def assert_download_allowed(row, expected_bytes=None):

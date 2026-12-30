@@ -1,11 +1,25 @@
 #!/usr/bin/env python3
 """Manual full backup & restore CLI for dx-wp (R2 Drive).
 
-Strictly manual (no cron / systemd timer). Uses SQLite Online Backup API, SHA256
-manifests, disk-space pre-checks, atomic archive writes, and safe path-checked restores.
-Excludes server infrastructure secrets (Caddy certs, SSH keys, .env files).
+Consistency model:
+  Coordinates cross-process point-in-time snapshots with the running app via an
+  advisory POSIX flock on `<data_dir>/.dxwp-write.lock` (app acquires LOCK_SH on
+  mutations; backup acquires LOCK_EX strictly around SQLite Online Backup API +
+  storage entity staging, then releases LOCK_EX before SHA256 hashing and tar.gz
+  compression). Zero external daemons, zero cron/systemd timers.
+
+Safety guarantees:
+  - Excludes server infrastructure secrets (Caddy certs, SSH keys, .env files).
+  - Pre-checks output directory write permission and free disk space.
+  - Writes archive to hidden `.tmp` file, fsyncs, sets 0600, and atomically replaces
+    target only after complete verification (never corrupts a previous valid backup).
+  - Restore refuses non-empty target directories by default and verifies DB & every
+    file SHA256 before moving into target.
 """
 import argparse
+import contextlib
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -42,6 +56,30 @@ def git_head_short() -> str:
         return "unknown"
 
 
+@contextlib.contextmanager
+def exclusive_snapshot_lock(data_dir: Path, timeout_sec: float = 30.0):
+    lock_path = data_dir / ".dxwp-write.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    deadline = time.monotonic() + max(0.5, float(timeout_sec))
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EACCES):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"获取备份一致性写锁超时 ({timeout_sec}s)，请稍后重试或在维护窗口执行")
+                time.sleep(0.02)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def sqlite_online_backup(src_db: Path, dst_db: Path) -> None:
     src = sqlite3.connect(f"file:{src_db.as_posix()}?mode=ro", uri=True, timeout=30)
     dst = sqlite3.connect(str(dst_db), timeout=30)
@@ -53,7 +91,7 @@ def sqlite_online_backup(src_db: Path, dst_db: Path) -> None:
         src.close()
 
 
-def create_backup(data_dir: str, output_path: str) -> dict:
+def create_backup(data_dir: str, output_path: str, lock_timeout: float = 30.0) -> dict:
     src_base = Path(data_dir).resolve()
     src_db = src_base / "drive.sqlite3"
     src_storage = src_base / "storage"
@@ -62,26 +100,72 @@ def create_backup(data_dir: str, output_path: str) -> dict:
 
     if not src_db.is_file():
         raise FileNotFoundError(f"源数据库不存在: {src_db}")
+    if not os.access(out_file.parent, os.W_OK | os.X_OK):
+        raise PermissionError(f"目标目录无写入权限: {out_file.parent}")
 
     # Estimate size & pre-check disk space
     est_bytes = src_db.stat().st_size
     if src_storage.is_dir():
         for root, _, names in os.walk(src_storage):
             for n in names:
-                est_bytes += Path(root, n).stat().st_size
+                try:
+                    est_bytes += Path(root, n).stat().st_size
+                except FileNotFoundError:
+                    pass
     free_out = shutil.disk_usage(out_file.parent).free
-    required = int(est_bytes * 2.25) + 10 * 1024 * 1024
+    min_free_override = int(os.environ.get("DXWP_BACKUP_MIN_FREE_BYTES", "0") or "0")
+    required = max(int(est_bytes * 2.25) + 10 * 1024 * 1024, min_free_override)
     if free_out < required:
         raise RuntimeError(f"目标磁盘剩余空间不足: 可用 {free_out} B, 预估需要 {required} B")
 
     tmp_archive = out_file.with_name(f".{out_file.name}.{os.getpid()}.tmp")
     staging = Path(tempfile.mkdtemp(prefix="dxwp-backup-stage-", dir=out_file.parent))
+    hook_delay_ms = int(os.environ.get("DXWP_BACKUP_HOOK_AFTER_DB_MS", "0") or "0")
     try:
         os.chmod(staging, 0o700)
         staged_db = staging / "drive.sqlite3"
-        sqlite_online_backup(src_db, staged_db)
+        staged_storage = staging / "storage"
+        staged_storage.mkdir(mode=0o700, exist_ok=True)
 
-        # Verify snapshot integrity and collect metadata
+        # --- POINT-IN-TIME CONSISTENT SNAPSHOT WINDOW (LOCK_EX) ---
+        t0 = time.monotonic()
+        with exclusive_snapshot_lock(src_base, timeout_sec=lock_timeout):
+            sqlite_online_backup(src_db, staged_db)
+            if hook_delay_ms > 0:
+                time.sleep(hook_delay_ms / 1000.0)
+
+            conn = sqlite3.connect(str(staged_db))
+            conn.row_factory = sqlite3.Row
+            try:
+                db_files = [dict(r) for r in conn.execute("SELECT id, name, storage_path, size FROM files").fetchall()]
+            finally:
+                conn.close()
+
+            staged_entries = []
+            copied_rel = set()
+            for row in db_files:
+                sp = Path(row["storage_path"]).resolve()
+                if not sp.is_file():
+                    raise FileNotFoundError(f"数据库引用的文件实体缺失: {row['id']} -> {sp}")
+                try:
+                    rel = sp.relative_to(src_storage.resolve())
+                except ValueError:
+                    rel = Path(sp.parent.name) / sp.name
+                rel_posix = rel.as_posix()
+                if rel_posix in copied_rel:
+                    continue
+                dst_file = staged_storage / rel
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sp, dst_file)
+                sz = dst_file.stat().st_size
+                if sz != int(row["size"]):
+                    raise RuntimeError(f"文件大小与数据库记录不一致: {row['id']} (db={row['size']}, disk={sz})")
+                copied_rel.add(rel_posix)
+                staged_entries.append((row["id"], f"storage/{rel_posix}", dst_file, sz))
+        lock_hold_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        # --- END SNAPSHOT WINDOW (normal app writes resume immediately) ---
+
+        # Verify snapshot DB integrity, compute SHA256s, and package outside lock
         conn = sqlite3.connect(str(staged_db))
         conn.row_factory = sqlite3.Row
         try:
@@ -97,45 +181,28 @@ def create_backup(data_dir: str, output_path: str) -> dict:
                 "folders": conn.execute("SELECT COUNT(*) FROM folders").fetchone()[0],
                 "files": conn.execute("SELECT COUNT(*) FROM files").fetchone()[0],
             }
-            db_files = [dict(r) for r in conn.execute("SELECT id, name, storage_path, size FROM files").fetchall()]
         finally:
             conn.close()
 
-        staged_storage = staging / "storage"
-        staged_storage.mkdir(mode=0o700, exist_ok=True)
         manifest_files = []
         total_storage_bytes = 0
-        copied_rel = set()
-
-        # Copy every storage file referenced by DB snapshot, preserving relative path under storage/
-        for row in db_files:
-            sp = Path(row["storage_path"]).resolve()
-            if not sp.is_file():
-                raise FileNotFoundError(f"数据库引用的文件实体缺失: {row['id']} -> {sp}")
-            try:
-                rel = sp.relative_to(src_storage.resolve())
-            except ValueError:
-                rel = Path(sp.parent.name) / sp.name
-            rel_posix = rel.as_posix()
-            if rel_posix in copied_rel:
-                continue
-            dst_file = staged_storage / rel
-            dst_file.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sp, dst_file)
-            sz = dst_file.stat().st_size
+        for file_id, rel_path, dst_file, sz in staged_entries:
             total_storage_bytes += sz
-            copied_rel.add(rel_posix)
             manifest_files.append({
-                "fileId": row["id"],
-                "relPath": f"storage/{rel_posix}",
+                "fileId": file_id,
+                "relPath": rel_path,
                 "size": sz,
                 "sha256": sha256_file(dst_file),
             })
+
+        if os.environ.get("DXWP_BACKUP_SIMULATE_ABORT") == "1":
+            raise RuntimeError("simulated mid-backup abort")
 
         db_sha = sha256_file(staged_db)
         manifest = {
             "formatVersion": FORMAT_VERSION,
             "brand": "dx-wp",
+            "consistencyModel": "cross-process-flock-point-in-time",
             "createdAt": int(time.time()),
             "appCommit": git_head_short(),
             "schemaUserVersion": user_version,
@@ -163,6 +230,8 @@ def create_backup(data_dir: str, output_path: str) -> dict:
         return {
             "ok": True,
             "output": str(out_file),
+            "consistencyModel": "cross-process-flock-point-in-time",
+            "lockHoldMs": lock_hold_ms,
             "archiveSize": out_file.stat().st_size,
             "archiveSha256": sha256_file(out_file),
             "counts": counts,
@@ -233,7 +302,6 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False) -> di
             if sha256_file(f_path) != item["sha256"]:
                 raise RuntimeError(f"文件 SHA256 校验失败: {rel}")
 
-        # Verify SQLite integrity & rewrite absolute storage_path prefix to target/storage/...
         target_storage = target / "storage"
         conn = sqlite3.connect(str(staged_db))
         conn.row_factory = sqlite3.Row
@@ -255,7 +323,6 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False) -> di
         finally:
             conn.close()
 
-        # Commit into target directory only after 100% verification passes
         if force and target.exists():
             for child in target.iterdir():
                 if child.is_dir():
@@ -296,9 +363,10 @@ def main():
     parser = argparse.ArgumentParser(description="Manual full backup & restore tool for dx-wp.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_bak = sub.add_parser("backup", help="Create a consistent manual full backup archive")
+    p_bak = sub.add_parser("backup", help="Create a point-in-time consistent manual full backup archive")
     p_bak.add_argument("--data-dir", default=os.environ.get("R2_DRIVE_DATA", "/opt/r2-drive/data"))
     p_bak.add_argument("--output", required=True, help="Output .tar.gz path")
+    p_bak.add_argument("--lock-timeout", type=float, default=30.0, help="Seconds to wait for exclusive snapshot lock")
 
     p_res = sub.add_parser("restore", help="Restore a backup archive into a target data directory")
     p_res.add_argument("--backup", required=True, help="Input .tar.gz backup archive")
@@ -307,7 +375,7 @@ def main():
 
     args = parser.parse_args()
     if args.cmd == "backup":
-        res = create_backup(args.data_dir, args.output)
+        res = create_backup(args.data_dir, args.output, lock_timeout=args.lock_timeout)
     else:
         res = restore_backup(args.backup, args.target_dir, force=args.force)
     print(json.dumps(res, ensure_ascii=False, indent=2))
