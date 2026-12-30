@@ -131,12 +131,22 @@ class R2DriveHttpTests(unittest.TestCase):
         self.api("PATCH", f"/api/drive/files/{uploaded['id']}", {"downloadLimitBytes": None})
         status, _, _ = self.request("GET", public_path, headers={"Range": "bytes=99-100"})
         self.assertEqual(status, 416)
-        status, _, files = self.api("GET", f"/api/drive/files?folderId={folder['id']}")
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            status, _, files = self.api("GET", f"/api/drive/files?folderId={folder['id']}")
+            if files and files[0]["downloadBytes"] >= 4:
+                break
+            time.sleep(0.02)
         self.assertEqual(files[0]["downloadCount"], 0)
         self.assertEqual(files[0]["downloadBytes"], 4)
         status, _, body = self.request("GET", public_path)
         self.assertEqual((status, body), (200, content))
-        _, _, files = self.api("GET", f"/api/drive/files?folderId={folder['id']}")
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            _, _, files = self.api("GET", f"/api/drive/files?folderId={folder['id']}")
+            if files and files[0]["downloadCount"] >= 1 and files[0]["downloadBytes"] >= 20:
+                break
+            time.sleep(0.02)
         self.assertEqual(files[0]["downloadCount"], 1)
         self.assertEqual(files[0]["downloadBytes"], 20)
         self.__class__.drive_file = files[0]
@@ -487,6 +497,22 @@ class R2DriveHttpTests(unittest.TestCase):
         })[0], 200)
         _, _, all_folders = self.api("GET", "/api/image-host/folders")
         self.assertEqual([row["id"] for row in all_folders if row["parentId"] == "root"], reversed_ids)
+
+    def test_10_root_guards_input_validation_and_public_method_gate(self):
+        self.assertEqual(self.api("PATCH", "/api/drive/folders/root", {"name": "hack"})[0], 400)
+        self.assertEqual(self.api("PATCH", "/api/drive/folders/root/public", {"isPublic": True})[0], 400)
+        self.assertEqual(self.api("PATCH", "/api/image-host/folders/root", {"name": "hack"})[0], 400)
+        self.assertEqual(self.api("POST", "/api/drive/folders", ["not-an-object"])[0], 400)
+        self.assertEqual(self.api("POST", "/api/drive/folders", {"name": 12345})[0], 400)
+        self.assertEqual(self.api("POST", "/api/drive/folders", {"name": "   "})[0], 400)
+        status, _, uploaded = self.upload("/api/upload", "gate-check.txt", b"hello", "text/plain")
+        self.assertEqual(status, 200)
+        pub_path = url_path(uploaded["publicUrl"])
+        self.assertEqual(self.request("GET", pub_path)[0], 200)
+        self.assertEqual(self.request("HEAD", pub_path)[0], 200)
+        self.assertEqual(self.request("POST", pub_path)[0], 405)
+        self.assertEqual(self.request("DELETE", pub_path)[0], 405)
+        self.assertEqual(self.api("DELETE", f"/api/drive/files/{uploaded['id']}")[0], 200)
 
 
 if __name__ == "__main__":
