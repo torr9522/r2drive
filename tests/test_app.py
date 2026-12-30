@@ -87,11 +87,16 @@ class R2DriveHttpTests(unittest.TestCase):
         return status, response_headers, parsed
 
     @classmethod
-    def upload(cls, path, filename, content, content_type, folder_id="root"):
+    def upload(cls, path, filename, content, content_type, folder_id="root", conflict_policy=None):
         boundary = "----r2drive-" + uuid.uuid4().hex
+        extra = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"conflictPolicy\"\r\n\r\n{conflict_policy}\r\n"
+            if conflict_policy else ""
+        )
         body = (
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"folderId\"\r\n\r\n{folder_id}\r\n"
-            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+            + extra
+            + f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
             f"Content-Type: {content_type}\r\n\r\n"
         ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
         status, headers, payload = cls.request(
@@ -719,6 +724,89 @@ class R2DriveHttpTests(unittest.TestCase):
             finally:
                 proc.terminate()
                 proc.wait(timeout=5)
+
+
+
+    def test_14_unified_name_conflicts_and_legacy_duplicates(self):
+        # 1. Duplicate folder creation blocked in same parent, allowed in different parent & different category
+        status, _, root_a = self.api("POST", "/api/drive/folders", {"name": "dup-folder", "parentId": "root"})
+        self.assertEqual(status, 200)
+        status, _, err = self.api("POST", "/api/drive/folders", {"name": "dup-folder", "parentId": "root"})
+        self.assertEqual(status, 409)
+        self.assertIn("同名文件夹", err["error"])
+        # Allowed in different parent
+        status, _, child_a = self.api("POST", "/api/drive/folders", {"name": "dup-folder", "parentId": root_a["id"]})
+        self.assertEqual(status, 200)
+        # Allowed in image_host category, and image_host folder has NULL share_token
+        status, _, img_a = self.api("POST", "/api/image-host/folders", {"name": "dup-folder", "parentId": "root"})
+        self.assertEqual(status, 200)
+        status, _, _ = self.api("POST", "/api/image-host/folders", {"name": "dup-folder", "parentId": "root"})
+        self.assertEqual(status, 409)
+        with sqlite3.connect(Path(self.temp.name) / "drive.sqlite3") as conn:
+            tok = conn.execute("SELECT share_token FROM folders WHERE id = ?", (img_a["id"],)).fetchone()[0]
+            self.assertIsNone(tok)
+
+        # 2. Folder rename: self-rename OK, conflict -> 409 preserving ID/token/sortOrder
+        status, _, root_b = self.api("POST", "/api/drive/folders", {"name": "dup-folder-b", "parentId": "root"})
+        self.assertEqual(status, 200)
+        status, _, same_f = self.api("PATCH", f"/api/drive/folders/{root_b['id']}", {"name": "dup-folder-b"})
+        self.assertEqual(status, 200)
+        self.assertEqual(same_f["shareUrl"], root_b["shareUrl"])
+        status, _, _ = self.api("PATCH", f"/api/drive/folders/{root_b['id']}", {"name": "dup-folder"})
+        self.assertEqual(status, 409)
+
+        # 3. File upload conflicts: cancel -> 409, skip -> skipped without overwriting, rename -> "test (1).zip"
+        status, _, f1 = self.upload("/api/upload", "test.zip", b"orig-zip-1", "application/zip", folder_id=root_a["id"], conflict_policy="cancel")
+        self.assertEqual(status, 200)
+        status, _, err = self.upload("/api/upload", "test.zip", b"new-zip-2", "application/zip", folder_id=root_a["id"], conflict_policy="cancel")
+        self.assertEqual(status, 409)
+        status, _, skip_res = self.upload("/api/upload", "test.zip", b"new-zip-2", "application/zip", folder_id=root_a["id"], conflict_policy="skip")
+        self.assertEqual(status, 200)
+        self.assertTrue(skip_res.get("skipped"))
+        status, _, f2 = self.upload("/api/upload", "test.zip", b"new-zip-2", "application/zip", folder_id=root_a["id"], conflict_policy="rename")
+        self.assertEqual(status, 200)
+        self.assertEqual(f2["name"], "test (1).zip")
+        status, _, f3 = self.upload("/api/upload", "test.zip", b"new-zip-3", "application/zip", folder_id=root_a["id"], conflict_policy="auto_rename")
+        self.assertEqual(status, 200)
+        self.assertEqual(f3["name"], "test (2).zip")
+        # Original file content & share token untouched
+        s_dl, _, orig_body = self.request("GET", url_path(f1["publicUrl"]))
+        self.assertEqual(s_dl, 200)
+        self.assertEqual(orig_body, b"orig-zip-1")
+
+        # 4. File rename: self-rename OK, conflict -> 409 preserving ID/token/sortOrder
+        status, _, self_ren = self.api("PATCH", f"/api/drive/files/{f2['id']}", {"name": "test (1).zip"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self_ren["shareUrl"], f2["shareUrl"])
+        self.assertEqual(self_ren["sortOrder"], f2["sortOrder"])
+        status, _, _ = self.api("PATCH", f"/api/drive/files/{f2['id']}", {"name": "test.zip"})
+        self.assertEqual(status, 409)
+
+        # 5. Legacy duplicate filenames in SQLite remain readable & intact (no silent deletion/crash)
+        db_path = Path(self.temp.name) / "drive.sqlite3"
+        storage_dir = Path(self.temp.name) / "storage"
+        with sqlite3.connect(db_path) as conn:
+            uid = conn.execute("SELECT id FROM users LIMIT 1").fetchone()[0]
+            legacy_ids = []
+            for idx in range(2):
+                fid = str(uuid.uuid4())
+                sp = storage_dir / uid / f"{fid}-legacy.txt"
+                sp.parent.mkdir(parents=True, exist_ok=True)
+                sp.write_bytes(f"legacy-{idx}".encode())
+                conn.execute(
+                    "INSERT INTO files (id, user_id, folder_id, name, storage_path, size, content_type, is_public, share_token, file_category, sort_order, created_at, updated_at) VALUES (?, ?, ?, 'legacy-dup.txt', ?, 8, 'text/plain', 1, ?, 'drive', ?, ?, ?)",
+                    (fid, uid, child_a["id"], str(sp), secrets.token_urlsafe(16), idx, int(time.time()), int(time.time())),
+                )
+                legacy_ids.append(fid)
+        status, _, listed = self.api("GET", f"/api/drive/files?folderId={child_a['id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual([x["name"] for x in listed], ["legacy-dup.txt", "legacy-dup.txt"])
+        # Cleanup
+        for fid in legacy_ids + [f1["id"], f2["id"], f3["id"]]:
+            self.api("DELETE", f"/api/drive/files/{fid}")
+        for did in [child_a["id"], root_a["id"], root_b["id"]]:
+            self.api("DELETE", f"/api/drive/folders/{did}")
+        self.api("DELETE", f"/api/image-host/folders/{img_a['id']}")
 
 
 if __name__ == "__main__":
