@@ -559,6 +559,31 @@ class R2DriveHttpTests(unittest.TestCase):
         self.assertEqual(self.request("GET", url_path(republished["shareUrl"]))[0], 200)
         self.assertEqual(self.api("DELETE", f"/api/drive/files/{uploaded['id']}")[0], 200)
 
+    def test_12_dx_wp_brand_favicon_share_types_and_small_limits(self):
+        status, _, body = self.request("GET", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["siteName"], "dx-wp")
+
+        status, headers, body = self.request("GET", "/favicon.svg")
+        self.assertEqual(status, 200)
+        self.assertIn("image/svg+xml", headers["content-type"])
+        self.assertIn(b"<svg", body)
+
+        status, _, uploaded = self.upload("/api/upload", "archive_test.zip", b"PK\x03\x04fakezip", "application/zip")
+        self.assertEqual(status, 200)
+        status, _, share_html = self.request("GET", url_path(uploaded["shareUrl"]))
+        self.assertEqual(status, 200)
+        decoded = share_html.decode()
+        self.assertIn("dx-wp", decoded)
+        self.assertIn("ZIP 压缩包", decoded)
+        self.assertIn("application/zip", decoded)
+        self.assertIn(">下载文件</a>", decoded)
+
+        # Verify small non-zero byte limit (e.g. 5120 bytes = 5 KB) is persisted accurately
+        status, _, updated = self.api("PATCH", f"/api/drive/files/{uploaded['id']}", {"downloadLimitBytes": 5120})
+        self.assertEqual((status, updated["downloadLimitBytes"]), (200, 5120))
+        self.assertEqual(self.api("DELETE", f"/api/drive/files/{uploaded['id']}")[0], 200)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
