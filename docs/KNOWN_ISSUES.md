@@ -1,37 +1,37 @@
-# 已知问题与后续工程积压
+# 已知问题与剩余限制清单
 
-`v1.9.1` 已通过 Chromium、Playwright WebKit、Debian 12 测试机和生产原地升级验收；开发分支 `codex/dx-wp-design-system` 已在独立测试机完成第三轮 `dx-wp` 品牌、设计系统、分享页重构与多浏览器回归。下列已修复但未正式发布项、未覆盖环境与后续独立工程事项均如实记录，不隐藏风险。
+`v1.9.1` 为当前线上正式发布基线；本地冻结基线 `freeze/dx-wp-round4-accepted` 已完成四轮二次开发并在独立 Debian 12 测试机通过全量回归。以下按真实状态分类记录，不隐瞒任何缺口。
 
-## 已在开发分支修复、待正式合并发布
+## 已在开发分支修复并验证无问题（待正式合并发布）
 
-- **下载统计测试时序敏感**（`9d982c8`）：`tests/test_app.py` 的 `test_02` 已改为有界轮询；正式 `v1.9.1` Tag 仍为旧断言。
-- **桌面端 `.mobile-header` 双顶栏重复**（`ee474a0`、`6ac5ef1`）：`>=921px` 强制隐藏 `.mobile-header`、`<=920px` 隐藏桌面 `<header>`，并固定桌面 `<header>` DOM 顺序在前，已通过 `919/920/921/922px` 全边界验收。
-- **分享页面多余纵向滚动条**（`344be30`）：单文件/文件夹/错误分享页改用 `border-box` + `100dvh`，桌面与移动端单屏内容无多余滚动条。
-- **小额流量限制回显精度丢失**（`ee474a0`）：流量限制弹窗支持 `B / KB / MB / GB` 自适应最适单位回显与精确字节保存，小额非零限额不再四舍五入归零。
-- **反向代理头可信来源边界**（`27d61a3`）：`origin()` 与 `cookie_header()` 仅在请求来自本机回环（`127.0.0.1`/`::1`）或显式设置 `R2_DRIVE_TRUST_PROXY=1` 时信任 `X-Forwarded-*`。
-- **`/public/` 方法门禁与恒定时间密码比对**（`c52b2d5`）：非 `GET/HEAD` 返回 405，登录比对改用 `hmac.compare_digest`。
+- **会话绑定 CSRF 防护**（`1fd24a9`，已验证）
+- **登录失败限速与短期冷却**（`1fd24a9`，已验证）
+- **分层安全响应头与零脚本分享页 CSP**（`1fd24a9`，已验证）
+- **文件夹创建、文件/目录重命名、上传同名冲突统一与历史重名兼容**（`a9a5a80`，已验证）
+- **新建图床文件夹冗余 `share_token` 清理**（`a9a5a80`，已验证）
+- **SQLite `schema_migrations` 版本管理与 `PRAGMA user_version`**（`8e7f54c`，已验证）
+- **13 项只读孤立文件与数据完整性巡检工具 `tools/dxwp_audit.py`**（`c07e1b6`，已验证）
+- **手动全量备份/恢复工具 `tools/dxwp_backup.py` 与独立空白灾备实测**（`c07e1b6`，已验证；按用户要求不启用任何自动定时备份）
+- **桌面端 `.mobile-header` 双顶栏、分享页多余滚动条、小额流量限额精度、登录失败保留用户名、移动端图床按钮对齐及 `36×36px` 触控区**（`ee474a0`、`344be30`、`6ac5ef1`、`34a6c8d`，已验证）
+- **下载统计测试时序敏感性**（`9d982c8`，已验证）
 
-## 未覆盖环境
+## 缺少物理设备的未验收项（非发布阻断项，建议真机抽验）
 
-- **真实 iPhone / macOS Safari 硬件**：Playwright WebKit 18.4 模拟测试已通过（含 `ui_regression_acceptance.mjs` 与 `round3_dxwp_acceptance.mjs`），但**不能替代真机 iPhone Safari 验收**；尤其是系统剪贴板权限弹窗、真机地址栏收起/展开与 Safari 下载体验仍需真机复核。
-- **Python 3.13**：未做实机验收；仅通过移除 `cgi` 和依赖兼容声明处理。
-- **高并发、压力、长时间运行和大规模故障注入**：尚未执行；单目录接近 5000 项排序上限的性能尚未压测。
-- **既有部分浏览验收脚本清理**：`tests/browser_acceptance.mjs` 与 `tests/file_management_acceptance.mjs` 仍不自动清理夹具，必须仅对可丢弃测试环境运行（新增 `tests/dx_wp_design_acceptance.mjs` 与 `tests/ui_regression_acceptance.mjs` 已自带清理）。
+- **真实 iPhone Google Chrome / iPhone Safari 硬件**：当前开发与测试环境无物理 iPhone 设备，记录为 `NOT_TESTED`（Playwright WebKit 18.4 模拟测试已 PASS，不能替代真机剪贴板授权、iOS 系统下载管理器与软键盘收起行为）。
+- **真实 Android Google Chrome / Android 云手机硬件**：当前环境无物理 Android 设备、ADB 或已授权云手机，记录为 `NOT_TESTED`（Windows 桌面 Google Chrome 159 移动触摸模拟 390×844 已 PASS，不能替代真机 Android 文件管理器/相册选择与后台切回中断行为）。
 
-## 后续独立工程事项（现状、影响、成熟方案与建议顺序）
+## 尚未验证或当前不值得实施的长期工程项（非发布阻断项）
 
-下列事项涉及架构边界、安全模型或业务规则变化，本轮不在视觉升级中擅自改动，按建议实施顺序登记如下：
+| 项目 | 分类 | 现状与理由 |
+|---|---|---|
+| SPA 移除 CSP `'unsafe-inline'` | 长期优化（非阻断） | 单文件 SPA 含内联 `<script>` 与 `onclick` 属性，已禁用 `'unsafe-eval'` 并对分享页启用严格零脚本 CSP；彻底移除 `'unsafe-inline'` 需先抽离静态 JS/事件委托并单独回归。 |
+| `app.py` 进一步模块化拆分 | 目前不值得实施（非阻断） | 运维工具已抽离至 `tools/`；主程序保持单文件（~2390 行）可保持零构建链与 `install.sh` 兼容，当前重构风险高于收益。 |
+| SQLite `FOREIGN KEY` 强制约束 | 目前不值得实施（非阻断） | `'root'` 为虚拟根哨兵，引入外键需高风险重建表并改变根模型；当前以 `BEGIN IMMEDIATE` 事务校验 + `tools/dxwp_audit.py` 只读巡检替代。 |
+| 文件上传「覆盖替换现有文件」 | 需要业务决策（非阻断） | 为避免静默丢数或破坏既有分享 Token/统计，当前仅开放「自动重命名 / 跳过 / 取消」；若未来开放安全替换需先编写 ADR 定义原子替换与统计归属规则。 |
+| 历史生产「分享链接错误」原始 URL | 证据缺口（非阻断） | 尚未取得生产历史失败链接且未连接生产机；代码层已修复可复现的 Token 轮换、空白容忍与代理头校验，若未来复现需结合脱敏路径和 Caddy 日志排查。 |
+| Python 3.13 / 大目录 5000 项压测 / 高并发 | 尚未验证（非阻断） | 个人单用户网盘当前在 Debian 12 + Python 3.11 实机验收；未执行高并发或超大规模压测。 |
+| `browser_acceptance.mjs` / `file_management_acceptance.mjs` 自动清理 | 维护限制（非阻断） | 历史旧脚本仍不自动清理夹具，须仅对可丢弃测试环境运行（新增的 `dx_wp_design_acceptance.mjs`、`round4_hardening_acceptance.mjs`、`ui_regression_acceptance.mjs` 均自带清理）。 |
 
-| 优先级 | 事项 | 现状与影响 | 成熟方案 |
-|---|---|---|---|
-| 1 | **CSRF 防护** | 认证仅依赖 `SameSite=Lax` Cookie，无显式 CSRF Token；同站子域或非标准客户端存在跨站状态变更风险。 | 引入 Double-Submit Cookie 或基于 Session 绑定的 `X-CSRF-Token` 请求头校验，前端 `api()` 自动注入，保持公开 `/public/`、`/share/` 免校验。 |
-| 2 | **登录限速与锁定** | `/api/login` 无 IP/账号维度速率限制，公网暴露时存在暴力破解风险。 | 在后端增加内存滑动窗口令牌桶（按受信任来源 IP 与用户名双维度限速，返回 `429 Retry-After`），并配合 Caddy/fail2ban 规则文档。 |
-| 3 | **CSP 与内联脚本兼容** | 单文件 HTML 使用大量内联 `<script>`、`onclick="..."` 与 `<style>`，尚无 Content-Security-Policy 头，XSS 纵深防御不足。 | 第一步抽离事件绑定为 `addEventListener` 委托并分离静态 JS/CSS 端点，第二步启用 `script-src 'self'` 或 per-request nonce 的严格 CSP。 |
-| 4 | **同名规则统一评估** | 创建文件夹、上传文件与重命名当前允许同目录重名，而移动操作会检测冲突（中止/自动重命名/跳过），用户预期存在细微不一致。 | 先明确产品规则（维持允许重名 vs 统一自动重命名 `name (1).ext`），编写 ADR 确认是否影响既有批量上传工作流后再统一实施。 |
-| 5 | **SQLite 关联完整性与 Schema 版本管理** | 无 `schema_migrations` 版本表，也未开启 `PRAGMA foreign_keys=ON` 外键约束，依赖代码事务维持父子引用一致。 | 引入显式 `schema_version` 迁移表与幂等迁移脚本，在离线备份校验通过后逐步补齐外键或启动自检。 |
-| 6 | **孤立存储文件检查与备份恢复工具** | 无内建 CLI 用于扫描 `storage/` 孤立实体或执行一致性热备/恢复演练。 | 新增独立只读巡检脚本（比对 `files.storage_path` 与磁盘实体，默认只报告不删）与基于 SQLite Online Backup API 的手动备份/恢复命令（不擅自开启定时任务）。 |
-| 7 | **图床目录未使用的 `share_token`** | `create_image_host_folder()` 仍写入 `share_token` 列（安全无越权，因 `/share/folder/` 严格过滤 `category='drive'`），但字段语义冗余。 | 经评估不破坏旧数据迁移后，新图床目录可置 `NULL` 或保持兼容不暴露。 |
-| 8 | **`app.py` 模块化拆分** | 单文件已达 ~2170 行，阅读与局部维护成本上升。 | 在保持零前端构建链和单虚拟环境部署前提下，另立 ADR 将 `app.py` 拆分为 `db.py`、`routes_*.py`、`templates/` 与 `static/`，同步更新 `install.sh` 与 systemd 入口。 |
-| 9 | **历史生产「分享链接错误」证据缺口** | 此前用户反馈的生产历史「分享链接错误」尚未取得原始失败 URL，且未连接生产机核查配置；代码层已修复可复现的 Token 意外轮换、空白容忍与代理头边界。 | 若生产后续再次复现，获取脱敏 URL 路径、HTTP 状态码与响应头后对照 Caddy 日志精准复查。 |
+## 发布阻断项评估
 
-这些限制不得在发布说明中隐藏。修复后要同步本页、测试文档和 `docs/CURRENT_BASELINE.md`。
+- **当前发布阻断项（P0/P1）**：**0 项**。代码、安全、数据可靠性、灾备恢复、桌面 Chrome 与跨浏览器自动化回归均已就绪，具备进入审阅并推送 GitHub 发布 `v1.10.0` 候选的条件（发布前仅建议在真机手机 Chrome/Safari 做一次快速人工抽验）。

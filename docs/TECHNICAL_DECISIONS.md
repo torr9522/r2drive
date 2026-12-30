@@ -20,5 +20,7 @@
 | [0014](decisions/ADR-0014-transactional-logical-moves.md) | 事务化逻辑移动与冲突策略 |
 | [0015](decisions/ADR-0015-sortablejs-progressive-interaction.md) | 桌面 SortableJS 与移动端顺序按钮 |
 | [0016](decisions/ADR-0016-dx-wp-brand-and-design-system.md) | 采用 dx-wp 展示品牌与零框架线性 SVG 设计系统 |
+| [0017](decisions/ADR-0017-csrf-rate-limit-and-security-headers.md) | 会话绑定 CSRF 防护、登录失败限速与分层安全响应头 |
+| [0018](decisions/ADR-0018-unified-naming-conflicts-and-manual-backup-tools.md) | 统一同名冲突业务规则、Schema 版本管理与独立巡检/手动备份工具 |
 
 新决定应创建下一个编号 ADR，说明问题、证据、方案、取舍和兼容影响；不要事后重写已接受 ADR 来掩盖变化，应新增 superseding ADR。

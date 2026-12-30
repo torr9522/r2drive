@@ -1,6 +1,8 @@
 # SQLite 数据库
 
-数据库默认位于 `${R2_DRIVE_DATA:-/opt/r2-drive/data}/drive.sqlite3`。启动时 `init_db()` 创建表、索引并执行幂等补列。没有 schema 版本表，也没有 SQL `FOREIGN KEY`；下列关联由应用逻辑保证。
+数据库默认位于 `${R2_DRIVE_DATA:-/opt/r2-drive/data}/drive.sqlite3`。启动时 `init_db()` 按顺序执行事务化、幂等的增量迁移，并记录在 `schema_migrations(version, name, applied_at)` 表及 `PRAGMA user_version`（当前版本 `4`）中。
+
+由于根目录使用虚拟哨兵值 `'root'`（非 `folders` 表真实行），未开启会要求表重建的 SQL `FOREIGN KEY` 约束；父子引用、分类一致性和排序完整性由服务端 `BEGIN IMMEDIATE` 事务保证，并可通过只读巡检工具 `tools/dxwp_audit.py` 随时核查。
 
 ## users
 
@@ -21,6 +23,7 @@
 | id | TEXT PRIMARY KEY | Session 行 UUID |
 | user_id | TEXT NOT NULL | 逻辑关联 users.id |
 | token_hash | TEXT NOT NULL UNIQUE | Cookie Token 的 SHA-256 |
+| csrf_token | TEXT | 会话绑定 CSRF 令牌（Migration v3 增量补列，旧会话首次 `/api/me` 自动补发） |
 | expires_at | INTEGER NOT NULL | 过期 Unix 秒 |
 | created_at | INTEGER NOT NULL | 创建 Unix 秒 |
 
@@ -81,3 +84,13 @@
 - 公开切换会生成或清除 Token；再次公开是新 Token。
 
 数据库和 `storage/` 必须作为一个一致性单元备份。详见 [BACKUP_RESTORE.md](BACKUP_RESTORE.md)。
+
+## schema_migrations
+
+| 字段 | 类型/约束 | 含义 |
+|---|---|---|
+| version | INTEGER PRIMARY KEY | 单调递增迁移版本号（当前 `1..4`） |
+| name | TEXT NOT NULL | 迁移名称 |
+| applied_at | INTEGER NOT NULL | 应用时间戳（Unix 秒） |
+
+当前迁移序列：`1: initial_core_tables`、`2: add_category_stats_and_sort_order_columns`、`3: add_session_csrf_token_column`、`4: ensure_lookup_and_sort_indexes`。不对同名项施加数据库级 `UNIQUE` 索引，以确保历史重名数据在升级后完整保留。

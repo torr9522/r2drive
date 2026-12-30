@@ -25,3 +25,8 @@
 ## 权限
 
 生产模板使用 `r2-drive:r2-drive`、数据目录 0750、systemd `UMask=0077`。源码可读，只有数据目录允许服务写入。备份应为 root 可读且不放在 Web 根目录。
+
+## 一致性巡检与路径迁移
+
+- 可随时运行只读巡检工具 `.venv/bin/python tools/dxwp_audit.py --data-dir /opt/r2-drive/data` 核对数据库记录数、磁盘实体数、缺失/孤立文件、大小不一致、重复 `storage_path` 与残留临时文件；该工具严格只读，绝不自动删除或修改任何文件。
+- 使用 `tools/dxwp_backup.py restore` 恢复到新的数据目录时，会自动校验全部文件 SHA256 并在事务内将 `files.storage_path` 前缀重写至目标 `storage/` 绝对路径，支持跨目录独立恢复。

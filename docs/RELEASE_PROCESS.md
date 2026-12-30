@@ -70,3 +70,8 @@ git rev-parse 'vX.Y.Z^{}'
 - 原凭据、Session ID、数据/实体、分享、统计/限额、证书、ACME、Caddy 和 x-ui 验收通过
 - 未做真实 iPhone Safari、Firefox、高并发或长期运行测试；Release 和已知问题均保留该限制
 - Tag 后的生产交接文档只进入 `main`，不得移动 `v1.9.1`
+
+## 升级与维护工具检查补充（v1.10.0 候选起）
+
+- 生产升级前优先使用 `tools/dxwp_backup.py backup` 创建带 SHA256 清单的 SQLite Online Backup 一致性快照，并在升级后运行 `tools/dxwp_audit.py` 确认 `schema_migrations` 到达最新版本且异常数为 `0`。
+- 禁止为升级或测试自动开启 cron / systemd timer 定时备份。

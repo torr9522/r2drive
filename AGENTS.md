@@ -11,7 +11,7 @@
 - 应用正式 commit：以 `v1.9.1^{}` 为唯一事实来源
 - `main` 允许包含正式 Tag 之后的文档提交；安装脚本按正式 Tag 安装
 - `v1.9.1` 包含 v1.9.0 文件管理能力，并修复目录空状态、移动分享入口和文件夹分享下载入口
-- 当前二次开发候选分支：`codex/dx-wp-design-system`（尚未推送远程或发布新 Tag），展示品牌已统一为严格小写 `dx-wp`，并建立全站设计规范 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)；运行层（`torr9522/r2drive`、`r2-drive`、`/opt/r2-drive`、`R2_DRIVE_*`、SQLite 与四类分享路径）保持 100% 兼容
+- 当前二次开发候选分支：`codex/dx-wp-hardening-and-acceptance`（冻结分支 `freeze/dx-wp-round4-accepted`，尚未推送远程或发布新 Tag），展示品牌严格小写 `dx-wp`，遵循 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)，已完成 CSRF/登录限速/分层安全头、统一同名冲突、`schema_migrations` v4、`tools/dxwp_audit.py` 与 `tools/dxwp_backup.py`；运行层（`torr9522/r2drive`、`r2-drive`、`/opt/r2-drive`、`R2_DRIVE_*`、SQLite 与四类分享路径）保持 100% 兼容
 
 ## 开始工作前
 
@@ -84,7 +84,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest -v tests/test_app.py
 ```
 
-前端、上传或移动端变更还需运行 `tests/browser_acceptance.mjs`。排序、移动、数据库或分享变更还必须运行 `tests/file_management_acceptance.mjs`；空状态、移动分享或分享页变更还需运行 `tests/ui_regression_acceptance.mjs`；品牌、断点布局、小额流量限额与多浏览器（Chromium/Firefox/WebKit）变更还需运行 `tests/dx_wp_design_acceptance.mjs`。具体环境见 `docs/TESTING.md`。下载统计测试在 `v1.9.1` 中存在时序敏感性（开发分支已改为有界轮询），不得通过删除断言掩盖，见 `docs/KNOWN_ISSUES.md`。
+前端、上传或移动端变更还需运行 `tests/browser_acceptance.mjs`。排序、移动、数据库或分享变更还必须运行 `tests/file_management_acceptance.mjs`；空状态、移动分享或分享页变更还需运行 `tests/ui_regression_acceptance.mjs`；品牌、断点布局、小额流量限额与多浏览器（Chromium/Firefox/WebKit）变更还需运行 `tests/dx_wp_design_acceptance.mjs`；CSRF、安全响应头与同名冲突变更还需运行 `tests/round4_hardening_acceptance.mjs`。具体环境见 `docs/TESTING.md`。下载统计测试在 `v1.9.1` 中存在时序敏感性（开发分支已改为有界轮询），不得通过删除断言掩盖，见 `docs/KNOWN_ISSUES.md`。
 
 ## 发布规则
 

@@ -77,3 +77,9 @@ SQLite 保存用户、会话、目录、文件元数据、分享状态和统计�
 - TLS、ACME 和其他站点属于 Caddy 全局基础设施，不属于 R2 Drive 清理范围。
 
 进一步阅读：[前端](architecture/frontend.md)、[后端](architecture/backend.md)、[认证](architecture/authentication.md)、[数据库](DATABASE.md)。
+
+## 工具层与模块化边界（第四轮评估）
+
+核心运行服务保持 `app.py` 单文件（~2390 行），继续保证零前端构建链、零外部运行时 CDN 以及与 `install.sh` / systemd 的直接兼容；离线运维工具独立存放于 `tools/` 目录：
+- `tools/dxwp_audit.py`：13 项只读数据与存储巡检 CLI。
+- `tools/dxwp_backup.py`：基于 SQLite Online Backup API 与 SHA256 清单的手动全量备份与恢复 CLI。

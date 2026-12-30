@@ -16,7 +16,7 @@
 | POST | `/api/initialize` | `{username,password}` | 首次创建 admin 和 Session；已有用户时 409 |
 | POST | `/api/login` | `{username,password}` | 用户 DTO 并设置 Cookie；失败 401 |
 | POST | `/api/logout` | 无 | `{ok:true}`，删除当前 Session |
-| GET | `/api/me` | Cookie | `{username,role}` |
+| GET | `/api/me` | Cookie | `{username,role,csrfToken}`（旧会话自动补发令牌并写入 `dx_csrf` Cookie） |
 | GET | `/api/stats` | Cookie | 当前用户 `drive` 文件的 `{totalFiles,totalBytes}` |
 
 ## 网盘
@@ -105,3 +105,12 @@
 - `403`：本次响应会超过流量限额。
 - `416`：Range 语法不支持或超出文件。
 - 所有实体响应带 `Accept-Ranges: bytes`；不支持 multipart ranges。
+
+## CSRF、限速与同名冲突约定（第四轮）
+
+- **CSRF 请求头**：所有认证态状态变更请求（`POST/PUT/PATCH/DELETE`，含上传与 `/api/logout`）必须附带与当前会话匹配的 `X-CSRF-Token` 请求头，并满足同源校验；缺失或不匹配返回 `403`。
+- **登录限速**：`/api/login` 连续失败超阈值返回 `429` 与 `Retry-After` 秒数头；单来源冷却不影响其他 IP 登录。
+- **同名冲突**：
+  - `POST /api/drive/folders`、`POST /api/image-host/folders`：同父目录同名返回 `409`。
+  - `PATCH /api/drive/folders/<id>`、`PATCH /api/image-host/folders/<id>`、`PATCH /api/drive/files/<id>`：改名为同目录其他项返回 `409`；改回自身原名保持 `200` 幂等。
+  - `POST /api/upload`、`POST /api/image-host/upload`：支持可选 multipart 字段 `conflictPolicy`（`cancel` 返回 `409`、`skip` 返回 `200 {skipped:true}`、`rename`/`auto_rename` 自动生成 `name (1).ext`；未传时默认 `auto_rename` 避免破坏直接 API 调用，前端 UI 首次传 `cancel` 以触发冲突选择弹窗）。

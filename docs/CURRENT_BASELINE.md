@@ -37,6 +37,9 @@ tests/browser_acceptance.mjs Chromium/移动视口验收
 tests/file_management_acceptance.mjs 排序、移动、分享和 Range 实机验收
 tests/ui_regression_acceptance.mjs 空状态、桌面/移动分享和分享页专项验收
 tests/dx_wp_design_acceptance.mjs dx-wp 品牌、19 断点、限额精度、匿名分享与多浏览器验收
+tests/round4_hardening_acceptance.mjs CSRF、安全响应头与创建/上传/重命名冲突专项验收
+tools/dxwp_audit.py        13 项只读数据与孤立文件巡检 CLI
+tools/dxwp_backup.py       手动全量备份（Online Backup API）与安全恢复 CLI
 docs/                      项目知识库
 ```
 
@@ -139,6 +142,23 @@ SQLite 没有独立 schema 版本表。当前结构由 `init_db()` 创建并用 
   - `round2_acceptance.mjs` & `human_click_audit.mjs`（10 场景）：Chromium PASS（0 缺陷、0 页面错误）
   - 测试后按新建 ID 清理全部测试夹具，保留用户既有文件与测试管理员，SQLite `integrity_check=ok`，磁盘实体数与数据库记录数完全一致（无孤立文件）
   - 如实说明：Playwright WebKit 自动化模拟验收已通过，真实 iPhone Safari 硬件设备尚未实机验收
+
+### 第四轮：安全加固、同名规则统一、灾备工具与 Chrome 验收（2026-12-30）
+
+- 继承基线：从第三轮冻结分支 `freeze/dx-wp-ui-accepted`（`11cfbf3ddb5e867c3f302ec4960da15090245872`）派生 `codex/dx-wp-hardening-and-acceptance`，完整保留前三轮全部 17 个提交与两套历史冻结备份
+- 本轮应用、工具与测试提交：
+  - `1fd24a9`：会话绑定 CSRF 防护（`sessions.csrf_token` + `X-CSRF-Token` + 同源/Fetch Metadata 校验 + 旧会话平滑升级）、内存有界登录失败限速（429 + `Retry-After`，跨 IP 不互相锁死）与分层安全响应头/CSP（分享页严格零脚本 CSP + `no-referrer`）
+  - `a9a5a80`：统一文件夹创建、文件/目录重命名与文件上传的同名冲突规则（409 保留用户输入、上传冲突弹窗支持「自动重命名 / 跳过 / 取消 / 批量同选」、历史重名兼容）、清理新建图床目录冗余 `share_token`、移动端操作按钮增至 `36×36px`
+  - `8e7f54c`：新增事务化幂等 `schema_migrations` 表与 `PRAGMA user_version = 4`
+  - `c07e1b6`：新增严格只读 13 项巡检 CLI `tools/dxwp_audit.py` 与手动全量备份/恢复 CLI `tools/dxwp_backup.py`（SQLite Online Backup API + SHA256 清单 + 路径重写 + 独立空白灾难恢复单元测试）
+  - `142612a` & `b0bc49e`：为全部 Playwright 测试补齐 `X-CSRF-Token` 转发并新增可复用 `tests/round4_hardening_acceptance.mjs`
+  - `34a6c8d`：基于真实 Windows Google Chrome 159 截图复查修复两项体验问题——登录失败保留已输入用户名、修复移动端图床卡片按钮 `display:block!important` 导致的图标文字错行
+- 独立 Debian 12 测试机部署精确提交 `34a6c8d`：升级前通过 `tools/dxwp_backup.py` 完成一致性备份；升级后 `r2-drive` 与 Caddy 保持 active，`schema_migrations=[1,2,3,4]`，`tools/dxwp_audit.py` 报告 `0` 异常，用户既有文件 `地址.txt` 与测试管理员完好保留
+- 完整回归矩阵（全部 0 页面错误）：
+  - `tests/test_app.py`：15/15 PASS（含独立源实例 -> 备份 -> 删源 -> 空白恢复 -> 独立启服 SHA256/Token/统计/限额/排序灾备实测）
+  - 真实 Windows 桌面 Google Chrome `159.0.8154.112`：桌面端全流程 + 390×844 移动触摸模拟 PASS（0 错误，截图复查通过）
+  - 全部 8 套 Playwright 套件（`round4_hardening_acceptance`、`dx_wp_design_acceptance`、`ui_regression_acceptance` Chromium & WebKit、`file_management_acceptance`、`browser_acceptance`、`round2_acceptance`、`human_click_audit` 10 场景）：全绿 PASS（涵盖 Chromium、Firefox 135、Playwright WebKit 18.4）
+- 如实标注设备缺口：当前环境无物理 iPhone、物理 Android 或已授权 Android 云手机，`iPhone Google Chrome`、`Android Google Chrome` 与 `Android 云手机 Google Chrome` 均明确记录为 `NOT_TESTED`
 
 ## 已知问题和未完成项
 

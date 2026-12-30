@@ -105,3 +105,14 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
 - `6ac5ef1`（真实截图目视复查与二次打磨）：首轮部署独立测试机并抓取全部 18 张桌面/移动端真实页面截图目视核验后，发现并修复 4 项细节——长 MIME（如 `Android.apk`）单行省略防止溢出覆盖下载次数列、图床图片模式改为 `auto-fill` `220–260px` 避免少量卡片横向拉伸（移动端缩略图限高 `220px`）、图床列表模式将复选框与拖拽手柄纳入独立网格轨道彻底消除按钮重叠、以及将 `.mobile-header` 插入桌面 `<header>` 之后修复桌面刷新按钮 DOM 顺序。
 
 最终在独立测试机部署 `6ac5ef1` 并完成全矩阵回归：12/12 单元测试、`round3_dxwp_acceptance.mjs`（19 组响应式视口、Chromium + Firefox 135 + Playwright WebKit 18.4、小额限额精度、18 步匿名分享/SHA256 全链路、18 张真实截图复核）、官方 `ui_regression_acceptance.mjs`（Chromium + Playwright WebKit）、`file_management_acceptance.mjs`、`browser_acceptance.mjs`、`round2_acceptance.mjs` 与 10 场景 `human_click_audit.mjs` 全部 PASS，页面 JavaScript 错误为 0；清理测试夹具后 SQLite `integrity_check=ok` 且磁盘文件数与数据库完全一致。真实 iPhone Safari 硬件仍标注为未验收。
+
+## 安全加固、同名冲突统一、灾备工具与 Chrome 验收（开发分支第四轮）
+
+2026-12-30 在核验前两轮冻结基线（`freeze/pre-dx-wp-ui`、`freeze/dx-wp-ui-accepted`）与两端 SHA256 一致的离机 Git Bundle 后，创建 `codex/dx-wp-hardening-and-acceptance` 分支（完整继承 17 个本地提交）推进第四轮工程加固：
+
+- `1fd24a9`（安全加固）：实现会话绑定 CSRF 校验（`sessions.csrf_token` + `X-CSRF-Token` + `Origin`/`Referer`/`Sec-Fetch-Site` 同源校验 + 旧会话无感升级）、线程安全内存有界登录失败限速（HTTP 429 + `Retry-After`，按 `(IP, user)` 与单 IP 分桶避免全站锁死）与分层安全响应头/CSP（分享页严格零脚本 CSP + `no-referrer`）。
+- `a9a5a80`（同名冲突与体验统一）：统一网盘/图床文件夹创建 409、文件与文件夹重命名 409（自命名幂等，弹窗保留输入与行内错误）以及上传冲突处理（`cancel`/`skip`/`rename` + 前端「同名文件冲突」弹窗与批次同选，绝不静默覆盖且完整兼容历史重名数据）；清理新建图床文件夹冗余 `share_token`；移动端操作热区提升至 `36×36px`。
+- `8e7f54c` & `c07e1b6`（数据库迁移与运维工具）：新增 `schema_migrations` 表与 `PRAGMA user_version = 4`；新增严格只读 13 项数据巡检 CLI `tools/dxwp_audit.py` 与严格手动的全量备份/恢复 CLI `tools/dxwp_backup.py`（SQLite Online Backup API + SHA256 清单 + 路径重写 + 默认拒覆非空目录），并完成完整隔离灾备实测。
+- `142612a`、`b0bc49e`、`34a6c8d`（测试与真机 Chrome 体验打磨）：为既有 Playwright 套件补齐 CSRF 转发、新增 `tests/round4_hardening_acceptance.mjs`，并通过真实 Windows 桌面 Google Chrome 159（桌面 + 移动触摸模拟）实测捕获并修复两项细节（登录失败保留已输入用户名、修复移动端图床卡片按钮 `inline-flex` 居中对齐）。
+
+最终 15/15 单元测试、全部 8 套 Playwright 跨浏览器套件（Chromium / Firefox 135 / Playwright WebKit 18.4）与 Windows 桌面真实 Google Chrome 159 均 0 页面错误通过；独立测试机巡检 0 异常。本地冻结至 `freeze/dx-wp-round4-accepted` 并生成双端校验离机 Git Bundle；未推送 GitHub、未触碰生产服务器。

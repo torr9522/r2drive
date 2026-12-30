@@ -49,3 +49,17 @@ find /opt/r2-drive/data -maxdepth 2 -printf '%m %u:%g %p\n'
 ```
 
 修复数据所有权时只操作确认属于 R2 Drive 的 `/opt/r2-drive/data`，不要递归修改 `/opt`、`/var/lib/caddy` 或其他站点。
+
+## 只读数据巡检与手动备份
+
+- 日常巡检（严格只读，零写入/删除，正常返回 0、发现异常返回 2）：
+  ```bash
+  /opt/r2-drive/.venv/bin/python /opt/r2-drive/tools/dxwp_audit.py --data-dir /opt/r2-drive/data
+  ```
+- 升级或维护前手动完整备份（不启用自动定时备份）：
+  ```bash
+  /opt/r2-drive/.venv/bin/python /opt/r2-drive/tools/dxwp_backup.py backup \
+    --data-dir /opt/r2-drive/data \
+    --output /root/dxwp-backups/manual-$(date +%Y%m%d-%H%M%S).tar.gz
+  ```
+- 登录失败触发临时冷却（HTTP 429）时等待 `Retry-After` 秒后自动恢复，且不同来源 IP 之间互不影响。
