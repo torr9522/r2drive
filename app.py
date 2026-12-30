@@ -138,7 +138,7 @@ INDEX_HTML = r"""<!doctype html>
 <body><div id="app" class="splash">正在载入...</div>
 <script src="/vendor/sortablejs/Sortable.min.js"></script>
 <script>
-const S={view:"loading",siteName:"R2 Drive",username:"",role:"",folders:[],files:[],imageFiles:[],imageFolders:[],folder:"root",imageFolder:"root",search:"",error:"",toast:"",toastPriorityUntil:0,stats:{totalFiles:0,totalBytes:0},uploads:[],uploadQueue:[],uploading:false,limitModal:null,driveModal:null,driveMoreModal:null,imagePreview:null,imageDeleteModal:null,imageBatchDeleteModal:false,imageMoveModal:null,imageMoreModal:null,imageFolderModal:null,imageFolderDeleteModal:null,moveModal:null,driveSelected:new Set(),selectedImageIds:new Set(),selectedImageFolderIds:new Set(),imageViewMode:localStorage.getItem("r2_image_view_mode")==="list"?"list":"grid",sortables:[],sortPending:Promise.resolve()};
+const S={view:"loading",siteName:"R2 Drive",username:"",role:"",folders:[],files:[],imageFiles:[],imageFolders:[],folder:"root",imageFolder:"root",search:"",error:"",toast:"",toastPriorityUntil:0,stats:{totalFiles:0,totalBytes:0},uploads:[],uploadQueue:[],uploading:false,limitModal:null,driveModal:null,driveMoreModal:null,imagePreview:null,imageDeleteModal:null,imageBatchDeleteModal:false,imageMoveModal:null,imageMoreModal:null,imageFolderModal:null,imageFolderDeleteModal:null,moveModal:null,sharePending:new Set(),driveSelected:new Set(),selectedImageIds:new Set(),selectedImageFolderIds:new Set(),imageViewMode:localStorage.getItem("r2_image_view_mode")==="list"?"list":"grid",sortables:[],sortPending:Promise.resolve()};
 const $=id=>document.getElementById(id), app=$("app");
 const ICONS={move:'<path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10"/><path d="m9 16 3-3-3-3"/>',up:'<path d="m18 15-6-6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>',download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',link:'<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',sharePage:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',shareFolder:'<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>',rename:'<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',delete:'<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',more:'<circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/>'};
 function svgIcon(name){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||""}</svg>`}
@@ -221,9 +221,10 @@ async function togglePublic(id){const f=S.files.find(x=>x.id===id);try{await api
 async function toggleFolderPublic(id){const f=S.folders.find(x=>x.id===id);try{await api(`/api/drive/folders/${enc(id)}/public`,{method:"PATCH",body:JSON.stringify({isPublic:!f.isPublic})});S.error="";toast(!f.isPublic?"文件夹已公开":"文件夹已设为私密");await refresh()}catch(e){S.error=e.message;render()}}
 function downloadFile(id){const f=S.files.find(x=>x.id===id);if(!f)return;const a=document.createElement("a");a.href=f.downloadUrl;a.download=f.name;a.style.display="none";document.body.appendChild(a);a.click();a.remove()}
 async function writeClipboard(text){if(navigator.clipboard?.writeText&&window.isSecureContext){try{await navigator.clipboard.writeText(text);return}catch{}}const input=document.createElement("textarea");input.value=text;input.setAttribute("readonly","");input.style.position="fixed";input.style.opacity="0";document.body.appendChild(input);input.select();input.setSelectionRange(0,input.value.length);const copied=document.execCommand("copy");input.remove();if(!copied)throw new Error("复制失败，请重试")}
-async function shareFile(id){let f=S.files.find(x=>x.id===id);if(!f)return;try{let changed=false;if(!f.isPublic){f=await api(`/api/drive/files/${enc(id)}/public`,{method:"PATCH",body:JSON.stringify({isPublic:true})});const i=S.files.findIndex(x=>x.id===id);if(i>=0)S.files[i]=f;changed=true}await writeClipboard(new URL(f.publicUrl,location.origin).href);if(changed)await reloadDriveItems();toast("直链已复制")}catch(e){toast(e.message||"复制失败",true)}}
-async function shareFilePage(id){let f=S.files.find(x=>x.id===id);if(!f)return;try{let changed=false;if(!f.isPublic){f=await api(`/api/drive/files/${enc(id)}/public`,{method:"PATCH",body:JSON.stringify({isPublic:true})});const i=S.files.findIndex(x=>x.id===id);if(i>=0)S.files[i]=f;changed=true}await writeClipboard(new URL(f.shareUrl,location.origin).href);if(changed)await reloadDriveItems();toast("分享页链接已复制")}catch(e){toast(e.message||"复制失败",true)}}
-async function shareFolder(id){let f=S.folders.find(x=>x.id===id);if(!f)return;try{let changed=false;if(!f.isPublic){f=await api(`/api/drive/folders/${enc(id)}/public`,{method:"PATCH",body:JSON.stringify({isPublic:true})});const i=S.folders.findIndex(x=>x.id===id);if(i>=0)S.folders[i]=f;changed=true}await writeClipboard(new URL(f.shareUrl,location.origin).href);if(changed)await reloadDriveItems();toast("文件夹分享链接已复制")}catch(e){toast(e.message||"复制失败",true)}}
+function buildShareLink(rawUrl,expectedPrefix){if(!rawUrl||typeof rawUrl!=="string")throw new Error("分享链接不可用，请刷新后重试");const resolved=new URL(rawUrl,location.origin);if(!resolved.pathname.startsWith(expectedPrefix))throw new Error("分享链接格式异常");return resolved.href}
+async function shareFile(id){const key=`file:${id}`;if(S.sharePending.has(key))return;let f=S.files.find(x=>x.id===id);if(!f)return;S.sharePending.add(key);let changed=false;try{if(!f.isPublic||!f.publicUrl){f=await api(`/api/drive/files/${enc(id)}/public`,{method:"PATCH",body:JSON.stringify({isPublic:true})});const i=S.files.findIndex(x=>x.id===id);if(i>=0)S.files[i]=f;changed=true}const href=buildShareLink(f.publicUrl,"/public/");await writeClipboard(href);toast("直链已复制")}catch(e){toast(e.message||"复制失败",true)}finally{S.sharePending.delete(key);if(changed)await reloadDriveItems().catch(()=>{})}}
+async function shareFilePage(id){const key=`file:${id}`;if(S.sharePending.has(key))return;let f=S.files.find(x=>x.id===id);if(!f)return;S.sharePending.add(key);let changed=false;try{if(!f.isPublic||!f.shareUrl){f=await api(`/api/drive/files/${enc(id)}/public`,{method:"PATCH",body:JSON.stringify({isPublic:true})});const i=S.files.findIndex(x=>x.id===id);if(i>=0)S.files[i]=f;changed=true}const href=buildShareLink(f.shareUrl,"/share/");await writeClipboard(href);toast("分享页链接已复制")}catch(e){toast(e.message||"复制失败",true)}finally{S.sharePending.delete(key);if(changed)await reloadDriveItems().catch(()=>{})}}
+async function shareFolder(id){const key=`folder:${id}`;if(S.sharePending.has(key))return;let f=S.folders.find(x=>x.id===id);if(!f)return;S.sharePending.add(key);let changed=false;try{if(!f.isPublic||!f.shareUrl){f=await api(`/api/drive/folders/${enc(id)}/public`,{method:"PATCH",body:JSON.stringify({isPublic:true})});const i=S.folders.findIndex(x=>x.id===id);if(i>=0)S.folders[i]=f;changed=true}const href=buildShareLink(f.shareUrl,"/share/folder/");await writeClipboard(href);toast("文件夹分享链接已复制")}catch(e){toast(e.message||"复制失败",true)}finally{S.sharePending.delete(key);if(changed)await reloadDriveItems().catch(()=>{})}}
 async function copyLink(id){const f=S.files.find(x=>x.id===id);if(!f)return;try{await writeClipboard(new URL(f.publicUrl||f.downloadUrl,location.origin).href);toast(f.publicUrl?"公开直链已复制":"私密下载地址已复制")}catch(e){toast(e.message||"复制失败",true)}}
 function enqueueFiles(files,kind){const targetFolderId=kind==="imageHost"?S.imageFolder:S.folder;[...files].forEach(file=>{const t={id:crypto.randomUUID(),name:file.name,size:file.size,file,kind,targetFolderId,progress:0,status:"queued",message:""};S.uploads.push(t);S.uploadQueue.push(t)});updateUploadDom();processNext()}
 function enqueueDriveFiles(files){enqueueFiles(files,"drive")}
@@ -682,10 +683,17 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "不能修改根目录分享状态")
         body = self.read_json()
         is_public = 1 if body.get("isPublic") else 0
-        self.assert_folder(user, folder_id)
-        token = secrets.token_urlsafe(24) if is_public else None
         with db() as conn:
-            conn.execute("UPDATE folders SET share_token = ?, updated_at = ? WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (token, now(), folder_id, user["id"]))
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (folder_id, user["id"])).fetchone()
+            if not existing:
+                raise HttpError(404, "文件夹不存在")
+            if is_public:
+                token = existing["share_token"] or secrets.token_urlsafe(24)
+            else:
+                token = None
+            if token != existing["share_token"]:
+                conn.execute("UPDATE folders SET share_token = ?, updated_at = ? WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (token, now(), folder_id, user["id"]))
             row = conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (folder_id, user["id"])).fetchone()
         self.json(folder_dto(row, self.origin()))
 
@@ -1132,10 +1140,17 @@ class Handler(BaseHTTPRequestHandler):
     def set_public(self, user, file_id):
         body = self.read_json()
         is_public = 1 if body.get("isPublic") else 0
-        self.assert_file(user, file_id)
-        token = secrets.token_urlsafe(24) if is_public else None
         with db() as conn:
-            conn.execute("UPDATE files SET is_public = ?, share_token = ?, updated_at = ? WHERE id = ? AND user_id = ?", (is_public, token, now(), file_id, user["id"]))
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("SELECT * FROM files WHERE id = ? AND user_id = ? AND file_category = 'drive'", (file_id, user["id"])).fetchone()
+            if not existing:
+                raise HttpError(404, "文件不存在")
+            if is_public:
+                token = existing["share_token"] if (existing["is_public"] and existing["share_token"]) else secrets.token_urlsafe(24)
+            else:
+                token = None
+            if is_public != existing["is_public"] or token != existing["share_token"]:
+                conn.execute("UPDATE files SET is_public = ?, share_token = ?, updated_at = ? WHERE id = ? AND user_id = ?", (is_public, token, now(), file_id, user["id"]))
             row = conn.execute("SELECT * FROM files WHERE id = ? AND user_id = ? AND file_category = 'drive'", (file_id, user["id"])).fetchone()
         self.json(file_dto(row, self.origin()))
 
@@ -1154,10 +1169,19 @@ class Handler(BaseHTTPRequestHandler):
         row = self.assert_file(user, file_id)
         self.send_file(row)
 
+    def share_error_response(self, status, message):
+        accept = (self.headers.get("accept") or "").lower()
+        if "text/html" in accept:
+            body = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(message)} - {html.escape(SITE_NAME)}</title><style>*{{box-sizing:border-box}}:root{{font-family:Inter,"Noto Sans SC",system-ui,sans-serif;color:#18181b;background:#f7f7f5}}body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px}}main{{width:min(460px,100%);background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:28px;text-align:center;box-shadow:0 18px 48px rgba(24,24,27,.08)}}h1{{margin:0 0 10px;font-size:20px}}p{{margin:0;color:#71717a;font-size:14px;line-height:1.6}}</style></head><body><main><h1>{html.escape(message)}</h1><p>请确认链接是否完整，或联系分享者重新获取有效分享链接。</p></main></body></html>"""
+            return self.html(body, status=status)
+        raise HttpError(status, message)
+
     def public_file(self, path):
         if self.command not in ("GET", "HEAD"):
             raise HttpError(405, "方法不允许")
-        token = urllib.parse.unquote(path.split("/")[2] if len(path.split("/")) > 2 else "")
+        token = urllib.parse.unquote(path.split("/")[2] if len(path.split("/")) > 2 else "").strip()
+        if not token:
+            raise HttpError(404, "链接不存在或已失效")
         with db() as conn:
             row = conn.execute("SELECT * FROM files WHERE share_token = ? AND is_public = 1", (token,)).fetchone()
         if not row:
@@ -1167,11 +1191,13 @@ class Handler(BaseHTTPRequestHandler):
     def share_page(self, path):
         if self.command not in ("GET", "HEAD"):
             raise HttpError(405, "方法不允许")
-        token = urllib.parse.unquote(path.split("/")[2] if len(path.split("/")) > 2 else "")
+        token = urllib.parse.unquote(path.split("/")[2] if len(path.split("/")) > 2 else "").strip()
+        if not token:
+            return self.share_error_response(404, "分享链接不存在或已失效")
         with db() as conn:
             row = conn.execute("SELECT * FROM files WHERE share_token = ? AND is_public = 1", (token,)).fetchone()
         if not row:
-            raise HttpError(404, "分享链接不存在或已失效")
+            return self.share_error_response(404, "分享链接不存在或已失效")
         download_url = f"/public/{urllib.parse.quote(row['share_token'])}/{urllib.parse.quote(row['name'])}"
         body = f"""<!doctype html>
 <html lang="zh-CN">
@@ -1210,11 +1236,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.command not in ("GET", "HEAD"):
             raise HttpError(405, "方法不允许")
         parts = path.split("/")
-        token = urllib.parse.unquote(parts[3] if len(parts) > 3 else "")
+        token = urllib.parse.unquote(parts[3] if len(parts) > 3 else "").strip()
+        if not token:
+            return self.share_error_response(404, "文件夹分享链接不存在或已失效")
         with db() as conn:
             root = conn.execute("SELECT * FROM folders WHERE share_token = ? AND folder_category = 'drive'", (token,)).fetchone()
             if not root:
-                raise HttpError(404, "文件夹分享链接不存在或已失效")
+                return self.share_error_response(404, "文件夹分享链接不存在或已失效")
             if len(parts) == 7 and parts[4] == "file" and parts[6] == "download":
                 file_id = urllib.parse.unquote(parts[5])
                 file_row = conn.execute("SELECT * FROM files WHERE id = ? AND user_id = ? AND file_category = 'drive'", (file_id, root["user_id"])).fetchone()
@@ -1419,18 +1447,23 @@ class Handler(BaseHTTPRequestHandler):
         cookies = http.cookies.SimpleCookie(raw)
         return cookies[COOKIE_NAME].value if COOKIE_NAME in cookies else None
 
+    def forwarded_proto(self):
+        raw = (self.headers.get("x-forwarded-proto") or "http").split(",", 1)[0].strip().lower()
+        return raw if raw in ("http", "https") else "http"
+
     def cookie_header(self, value, max_age):
-        secure = "; Secure" if (self.headers.get("x-forwarded-proto") or "").lower() == "https" else ""
+        secure = "; Secure" if self.forwarded_proto() == "https" else ""
         return f"{COOKIE_NAME}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"
 
     def origin(self):
-        proto = self.headers.get("x-forwarded-proto") or "http"
-        host = self.headers.get("host") or f"127.0.0.1:{self.server.server_port}"
+        proto = self.forwarded_proto()
+        raw_host = self.headers.get("x-forwarded-host") or self.headers.get("host") or f"127.0.0.1:{self.server.server_port}"
+        host = raw_host.split(",", 1)[0].strip()
         return f"{proto}://{host}"
 
-    def html(self, body):
+    def html(self, body, status=200):
         data = body.encode("utf-8")
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
