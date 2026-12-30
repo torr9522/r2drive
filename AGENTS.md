@@ -11,6 +11,7 @@
 - 应用正式 commit：以 `v1.9.1^{}` 为唯一事实来源
 - `main` 允许包含正式 Tag 之后的文档提交；安装脚本按正式 Tag 安装
 - `v1.9.1` 包含 v1.9.0 文件管理能力，并修复目录空状态、移动分享入口和文件夹分享下载入口
+- 当前二次开发候选分支：`codex/dx-wp-design-system`（尚未推送远程或发布新 Tag），展示品牌已统一为严格小写 `dx-wp`，并建立全站设计规范 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)；运行层（`torr9522/r2drive`、`r2-drive`、`/opt/r2-drive`、`R2_DRIVE_*`、SQLite 与四类分享路径）保持 100% 兼容
 
 ## 开始工作前
 
@@ -37,7 +38,11 @@
 - 上传任务必须独立于页面生命周期，目标目录在入队时冻结。
 - 上传进度、Toast 或搜索输入不得触发整页 `render()`；避免恢复滚动跳动、焦点丢失和任务状态丢失。
 - HTML `hidden` 是空状态、搜索过滤、Toast 和工具栏的行为契约；不得让组件 `display` 样式覆盖它。目录空状态只在加载完成且文件和子文件夹均为 0 时显示，搜索无结果使用独立提示。
-- 桌面操作按钮采用分组内联 SVG（保持 `title`、`aria-label`、32×32px 最小点击区和四类历史分享路径兼容）；移动端分享入口继续通过网盘 Action Sheet 暴露。已公开文件/目录重复 `PATCH {isPublic:true}` 不得意外轮换有效 Token，剪贴板失败不得显示复制成功。
+- 展示品牌严格小写 `dx-wp`（支持 `R2_DRIVE_SITE_NAME` 自定义覆盖），与运行层标识严格分离；全站遵循 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) 的统一线性 SVG 与色彩变量，不得退回 Emoji/Unicode 操作图标或引入外部 CDN。
+- 桌面端（`>=921px`）与移动端（`<=920px`）在任何断点只能显示一个顶栏，且桌面 `<header>` 必须位于 `.mobile-header` 之前的 DOM 位置。
+- 桌面操作按钮采用 4 组内联 SVG（保持 `title`、`aria-label`、32×32px 最小点击区、宽屏短标签和四类历史分享路径兼容）；移动端使用显式语义类名保留 4 按钮与完整 Action Sheet（禁止 `nth-child` 隐藏）。已公开文件/目录重复 `PATCH {isPublic:true}` 不得意外轮换有效 Token，剪贴板失败不得显示复制成功。
+- 分享页使用 `box-sizing: border-box` 与 `100dvh`，一屏可容纳时不得出现多余纵向滚动条；单文件分享 CTA 保持 `>下载文件</a>` 语义，文件夹分享页每文件保留独立下载按钮。
+- 流量限制弹窗采用 `B / KB / MB / GB` 自适应精确回显，不得将小额非零限额四舍五入显示为 `0`；反向代理头 `X-Forwarded-*` 仅在受信任回环代理或 `R2_DRIVE_TRUST_PROXY=1` 时生效。
 - 不引入框架或大型上传组件，除非收益、迁移成本和长期维护责任已经形成新的 ADR。
 
 ## Codex 工作规范
@@ -79,7 +84,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest -v tests/test_app.py
 ```
 
-前端、上传或移动端变更还需运行 `tests/browser_acceptance.mjs`。排序、移动、数据库或分享变更还必须运行 `tests/file_management_acceptance.mjs`；空状态、移动分享或分享页变更还需运行 `tests/ui_regression_acceptance.mjs`。具体环境见 `docs/TESTING.md`。下载统计测试在 `v1.9.1` 中存在时序敏感性（开发分支 `codex/antigravity-audit-v1.9.1` 已改为有界轮询），不得通过删除断言掩盖，见 `docs/KNOWN_ISSUES.md`。
+前端、上传或移动端变更还需运行 `tests/browser_acceptance.mjs`。排序、移动、数据库或分享变更还必须运行 `tests/file_management_acceptance.mjs`；空状态、移动分享或分享页变更还需运行 `tests/ui_regression_acceptance.mjs`；品牌、断点布局、小额流量限额与多浏览器（Chromium/Firefox/WebKit）变更还需运行 `tests/dx_wp_design_acceptance.mjs`。具体环境见 `docs/TESTING.md`。下载统计测试在 `v1.9.1` 中存在时序敏感性（开发分支已改为有界轮询），不得通过删除断言掩盖，见 `docs/KNOWN_ISSUES.md`。
 
 ## 发布规则
 

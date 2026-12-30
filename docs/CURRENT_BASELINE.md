@@ -36,6 +36,7 @@ tests/test_app.py           隔离 HTTP/数据库回归
 tests/browser_acceptance.mjs Chromium/移动视口验收
 tests/file_management_acceptance.mjs 排序、移动、分享和 Range 实机验收
 tests/ui_regression_acceptance.mjs 空状态、桌面/移动分享和分享页专项验收
+tests/dx_wp_design_acceptance.mjs dx-wp 品牌、19 断点、限额精度、匿名分享与多浏览器验收
 docs/                      项目知识库
 ```
 
@@ -115,12 +116,34 @@ SQLite 没有独立 schema 版本表。当前结构由 `init_db()` 创建并用 
 - 第一轮审计修复提交：`c52b2d5`（后端 API 与安全加固）、`252948c`（前端状态与交互修复）、`9d982c8`（测试竞态修复与审计回归）、`6df98a8`（知识库记录）
 - 第二轮图标与分享页专项提交：`7abe24e` & `51b8eda`（分组 SVG 操作图标与语义层级）、`9818ea5`（分享 Token 幂等保护、URL/代理与剪贴板加固）、`2d1fc3a`（分享回归与语义选择器）
 - 独立 Debian 12 测试机先以 `install.sh v1.9.1` 完成基线安装和 HTTPS 验收，再切换部署精确开发提交 `51b8eda`（保留 `v1.9.1` Tag 可随时回滚）
-- 回归证据：11/11 HTTP/SQLite 单元测试、Round-2 图标与无痕分享页/SHA256 专项验收（1366/1440/1920 与 375/390/430px）、10 场景真人点击测试（0 缺陷、0 页面错误）及官方三套 Playwright Chromium 验收全部通过；SQLite `integrity_check=ok`（Playwright WebKit 未在本轮开发机安装，标注为未运行）
+- 第二轮回归证据：11/11 HTTP/SQLite 单元测试、Round-2 图标与无痕分享页/SHA256 专项验收（1366/1440/1920 与 375/390/430px）、10 场景真人点击测试（0 缺陷、0 页面错误）及官方三套 Playwright Chromium 验收全部通过；SQLite `integrity_check=ok`
+
+### 第三轮：`dx-wp` 品牌升级、全站视觉统一与多浏览器验收（2026-12-30）
+
+- 改造前冻结基线：`freeze/pre-dx-wp-ui` 指向 `3e2163e62485275d8888af9117d245a8a40f6f36`（完整保留前两轮全部 9 个提交，已完成离线 Git Bundle 校验与独立目录恢复验证）
+- 当前开发分支：`codex/dx-wp-design-system`（从 `3e2163e` 派生，保留全部前两轮提交；尚未推送远程、未修改 `main`、未移动 `v1.9.1` Tag、未触碰生产服务器）
+- 应用与测试提交：
+  - `27d61a3`：全站展示品牌统一为严格小写 `dx-wp`，新增 `/favicon.svg` 与受信任回环代理 `X-Forwarded-*` 校验，保持运行层兼容
+  - `ee474a0`：建立 `dx-wp` 全站 CSS 变量与内联 SVG 体系、修复桌面端 `.mobile-header` 重复顶栏、新增分类文件图标、登录密码显隐、统一弹窗及 `B/KB/MB/GB` 小额流量限制精度修复
+  - `cbce684`：统一「我的图床」（图片模式/列表模式/工具栏/预览/移动 Action Sheet）与网盘视觉风格
+  - `344be30`：重构单文件分享页、文件夹分享页与友好 404/403 分享错误页（`dx-wp` 品牌、中文文件类型 + MIME tooltip、`100dvh` 零多余滚动条）
+  - `d309d8b`：新增 `test_12_dx_wp_brand_favicon_share_types_and_small_limits` 单元测试
+  - `6ac5ef1`：真实截图目视复查后补齐 `.name small` 省略防溢出、图床图片模式紧凑网格（`220–260px`）、图床列表模式防重叠轨道及桌面 `<header>` 位于 `.mobile-header` 之前的 DOM 顺序修复
+- 独立 Debian 12 测试机部署精确开发提交 `6ac5ef1`（保留测试管理员与原用户测试文件、保留原 HTTPS 证书与数据库，服务与 Caddy 均 active，`/api/status` 返回 `siteName="dx-wp"`）
+- 完整多浏览器与视觉验收结果（页面错误全部为 0）：
+  - `tests/test_app.py`：12/12 PASS
+  - `round3_dxwp_acceptance.mjs`：品牌、19 组桌面/边界/移动视口（`768/919/920/921/922/1024/1280/1366/1440/1536/1679/1680/1920/2560` 与 `320×568`～`430×932`）零溢出且严格单顶栏、小额流量限额（`5120 B -> 5 KB` 未改动保存不丢精度）、18 步匿名分享/SHA256/幂等/改名移动/私密再公开全链路、Chromium + Firefox 135 + Playwright WebKit 18.4 全部 PASS，并完成全部 18 张真实页面截图目视核验
+  - `tests/ui_regression_acceptance.mjs`：Chromium PASS + Playwright WebKit PASS
+  - `tests/file_management_acceptance.mjs`：Chromium PASS
+  - `tests/browser_acceptance.mjs`：Chromium PASS
+  - `round2_acceptance.mjs` & `human_click_audit.mjs`（10 场景）：Chromium PASS（0 缺陷、0 页面错误）
+  - 测试后按新建 ID 清理全部测试夹具，保留用户既有文件与测试管理员，SQLite `integrity_check=ok`，磁盘实体数与数据库记录数完全一致（无孤立文件）
+  - 如实说明：Playwright WebKit 自动化模拟验收已通过，真实 iPhone Safari 硬件设备尚未实机验收
 
 ## 已知问题和未完成项
 
 - 下载统计隔离测试时序敏感问题已在 `codex/antigravity-audit-v1.9.1` 分支提交 `9d982c8` 中通过有界轮询修复（正式 `v1.9.1` Tag 尚未包含）。
-- 未做 Firefox、真实 Safari、高并发、压力、长期运行和故障注入测试；Playwright WebKit 专项已通过。
+- 已补充 Firefox 135 与 Playwright WebKit 18.4 自动化回归验收；真实 iPhone/macOS Safari 硬件、高并发、压力、长期运行和故障注入测试尚未覆盖。
 - `v1.9.1` 已发布并部署生产；iPhone Safari 分享剪贴板仍未真机验证。
 - `app.py` 仍是大型单文件；目前没有足够收益支持框架迁移。
 - 无 CI workflow；测试由维护者显式运行。

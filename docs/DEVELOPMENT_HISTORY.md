@@ -92,3 +92,16 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
 - `2d1fc3a`（测试补齐）：新增 `test_11_share_token_idempotency_whitespace_and_proxy_origin`，并将 `tests/browser_acceptance.mjs` 中对目录重命名按钮的定位从位置下标改为语义选择器 `button[title="重命名"]`。
 
 说明：用户反馈的「分享链接错误」原文并非 R2 Drive 源码内置报错文案（源码为「分享链接不存在或已失效」），且未获取生产原始失败链接、亦未连接生产机；因此本轮除修复已复现的代码根因外，仍如实标注该局限。测试机 `51b8eda` 通过 11/11 HTTP/SQLite 回归、Round-2 图标与无痕分享页/SHA256 专项验收、官方三套 Playwright 验收与 10 场景真人点击回归（页面错误 0），测试数据已清空，SQLite `integrity_check=ok`。
+
+## dx-wp 品牌升级、全站视觉统一、分享页重构与多浏览器验收（开发分支第三轮）
+
+2026-12-30 在完整冻结前两轮 9 个本地开发提交（冻结分支 `freeze/pre-dx-wp-ui` @ `3e2163e` 及离线验证 Git Bundle）后，创建新本地分支 `codex/dx-wp-design-system`，以第二轮用户认可的分组线性 SVG 操作栏为全站唯一视觉标准完成系统性升级（全程本地开发与独立测试机验证，未推送远程、未发布新 Tag、未修改生产服务器）：
+
+- `27d61a3`（品牌与可信代理）：全站展示品牌统一为严格小写 `dx-wp`，新增本地 `/favicon.svg` 与统一 SVG 品牌徽标，默认 `SITE_NAME` 及 `deploy/r2-drive.service` 同步更新（仍支持自定义 `R2_DRIVE_SITE_NAME`）；运行层（`torr9522/r2drive`、`r2-drive`、`/opt/r2-drive`、`R2_DRIVE_*`、SQLite 与四类分享路径）保持 100% 兼容。同时收敛 `origin()`/`cookie_header()` 仅在受信任回环代理（`127.0.0.1`/`::1`）或显式 `R2_DRIVE_TRUST_PROXY=1` 时信任 `X-Forwarded-*`。
+- `ee474a0`（全站设计系统与网盘重构）：定义统一 CSS 变量与 24×24 内联 SVG 图标集；修复桌面端（`>=921px`）`.mobile-header` 未隐藏导致的双顶栏重复问题；新增按类型区分的线性 SVG 文件图标；登录/初始化页新增密码显隐切换；统一全站弹窗结构；升级流量限制弹窗支持 `B / KB / MB / GB` 自动单位回显与精确字节保存，解决小额非零限额回显归零问题。
+- `cbce684`（图床与移动 Action Sheet 统一）：将图床工具栏、上传区、图片/列表视图、预览弹窗及移动端操作表全面统一到 `dx-wp` 线性 SVG 与色彩体系。
+- `344be30`（分享页与异常页重构）：重构单文件分享页（`/share/<token>`）、文件夹分享页（`/share/folder/<token>`）与友好 404/403 错误页，统一 `dx-wp` 品牌头、中文可读文件类型 + 原始 MIME 提示、面包屑与独立「下载」按钮，并通过 `box-sizing: border-box` 与 `100dvh` 彻底消除单屏内容的多余纵向滚动条。
+- `d309d8b`（单元测试扩展）：新增 `test_12_dx_wp_brand_favicon_share_types_and_small_limits`，HTTP/SQLite 单元测试扩展至 12/12 全绿。
+- `6ac5ef1`（真实截图目视复查与二次打磨）：首轮部署独立测试机并抓取全部 18 张桌面/移动端真实页面截图目视核验后，发现并修复 4 项细节——长 MIME（如 `Android.apk`）单行省略防止溢出覆盖下载次数列、图床图片模式改为 `auto-fill` `220–260px` 避免少量卡片横向拉伸（移动端缩略图限高 `220px`）、图床列表模式将复选框与拖拽手柄纳入独立网格轨道彻底消除按钮重叠、以及将 `.mobile-header` 插入桌面 `<header>` 之后修复桌面刷新按钮 DOM 顺序。
+
+最终在独立测试机部署 `6ac5ef1` 并完成全矩阵回归：12/12 单元测试、`round3_dxwp_acceptance.mjs`（19 组响应式视口、Chromium + Firefox 135 + Playwright WebKit 18.4、小额限额精度、18 步匿名分享/SHA256 全链路、18 张真实截图复核）、官方 `ui_regression_acceptance.mjs`（Chromium + Playwright WebKit）、`file_management_acceptance.mjs`、`browser_acceptance.mjs`、`round2_acceptance.mjs` 与 10 场景 `human_click_audit.mjs` 全部 PASS，页面 JavaScript 错误为 0；清理测试夹具后 SQLite `integrity_check=ok` 且磁盘文件数与数据库完全一致。真实 iPhone Safari 硬件仍标注为未验收。

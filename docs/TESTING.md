@@ -55,6 +55,19 @@ node tests/ui_regression_acceptance.mjs
 
 已安装 Playwright WebKit 时，可在相同命令前设置 `R2_BROWSER=webkit` 运行专项近似 Safari 回归；这不能替代真实 iPhone Safari 验收。
 
+`dx-wp` 品牌、19 组响应式断点、小额流量限额精度、18 步匿名分享全链路与 Chromium/Firefox/WebKit 跨浏览器专项验收使用可复用的脱敏脚本：
+
+```bash
+R2_PLAYWRIGHT_PATH="$pw_dir/node_modules/playwright-core" \
+R2_CHROMIUM=/usr/bin/chromium \
+R2_TEST_URL=https://test.example.com \
+R2_TEST_USERNAME=<temporary-admin> \
+R2_TEST_PASSWORD=<temporary-password> \
+node tests/dx_wp_design_acceptance.mjs
+```
+
+该脚本自带 `finally` 清理逻辑（仅删除自身创建的带时间戳前缀夹具）；设置 `R2_CROSS_BROWSER=0` 可跳过 Firefox/WebKit 仅执行 Chromium。
+
 ## 覆盖矩阵
 
 - 上传期间滚动、搜索焦点和 `.shell` 节点身份。
@@ -73,4 +86,4 @@ node tests/ui_regression_acceptance.mjs
 
 ## 已知时序问题与回归扩展
 
-`test_02_drive_upload_folder_and_range_statistics` 在 `v1.9.1` 中于响应 `read()` 后立即读取统计，可能在 `send_file()` 的 `finally` 提交前抢先读取。开发分支 `codex/antigravity-audit-v1.9.1`（`9d982c8`、`2d1fc3a`）已改为有界轮询等待目标计数，并新增 `test_10_root_guards_input_validation_and_public_method_gate`（`root` 目录 `PATCH` 400 保护、非对象 JSON/非字符串名称 400 校验、`/public/` 405 门禁）与 `test_11_share_token_idempotency_whitespace_and_proxy_origin`（已公开重复 PATCH 幂等、首尾空白容忍、多跳代理头规范化、浏览器 404 HTML 与私密再公开轮换验证）。
+`test_02_drive_upload_folder_and_range_statistics` 在 `v1.9.1` 中于响应 `read()` 后立即读取统计，可能在 `send_file()` 的 `finally` 提交前抢先读取。开发分支 `codex/antigravity-audit-v1.9.1`（`9d982c8`、`2d1fc3a`）已改为有界轮询等待目标计数，并新增 `test_10_root_guards_input_validation_and_public_method_gate`（`root` 目录 `PATCH` 400 保护、非对象 JSON/非字符串名称 400 校验、`/public/` 405 门禁）、`test_11_share_token_idempotency_whitespace_and_proxy_origin`（已公开重复 PATCH 幂等、首尾空白容忍、多跳代理头规范化、浏览器 404 HTML 与私密再公开轮换验证）以及 `test_12_dx_wp_brand_favicon_share_types_and_small_limits`（`dx-wp` 默认品牌、`/favicon.svg`、分享页中文类型与零多余滚动条样式、小额字节限额保存与非可信代理头拒收）。开发分支第三轮已在隔离环境补齐 Firefox 135 与 Playwright WebKit 18.4 二进制，完成 12/12 单元测试、全部官方与专项 Playwright 回归及 18 张桌面/移动端真实截图目视核验。

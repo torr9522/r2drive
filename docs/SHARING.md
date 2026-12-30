@@ -6,13 +6,14 @@
 
 - `/public/<token>`：当前直链。
 - `/public/<token>/<filename>`：历史兼容直链；文件名不参与定位。
-- `/share/<token>`：元数据 HTML，下载按钮使用带文件名兼容路径。
+- `/share/<token>`：重构后的 `dx-wp` 轻量单文件分享页 HTML，展示文件类型 SVG 图标、可读中文类型（附原始 MIME 提示）、大小、更新时间与单个蓝色「下载文件」主按钮（`>下载文件</a>`，指向带文件名兼容路径）；采用 `box-sizing: border-box` 与 `100dvh`，一屏内容不产生多余纵向滚动条，不要求访客登录。
+- 代理头安全：`origin()` 与 `cookie_header()` 仅在请求来自本机回环（`127.0.0.1`/`::1`）或显式设置 `R2_DRIVE_TRUST_PROXY=1` 时采信 `X-Forwarded-Proto`/`X-Forwarded-Host`，防止非可信客户端伪造分享链接域名或协议。
 
 普通网盘文件响应 `Content-Disposition: attachment`，图床文件响应 `inline`。两类文件共用 Range、统计和限额逻辑。
 
 ## 文件夹分享
 
-网盘目录以非空 `share_token` 表示公开。`/share/folder/<token>` 将该目录作为分享根，`?folderId=` 只能进入它的后代。文件下载端点再次检查目标文件的 `folder_id` 是否在分享树内，并且只查询 `drive` 分类。
+网盘目录以非空 `share_token` 表示公开。`/share/folder/<token>` 将该目录作为分享根，`?folderId=` 只能进入它的后代；页面采用与单文件分享页一致的 `dx-wp` 视觉风格，展示面包屑、返回上级入口、清晰的子文件夹进入提示与每文件右侧独立蓝色「下载」按钮。文件下载端点再次检查目标文件的 `folder_id` 是否在分享树内，并且只查询 `drive` 分类。
 
 公开父目录不会改变子目录 Token；访问权限来自分享根的后代关系。文件夹分享会授权下载该分享树中的 `drive` 文件，即使单个文件自身 `is_public=0`，因为权限来自文件夹 Token。目录设私密会清除根 Token，使整个该入口失效。
 

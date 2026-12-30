@@ -1,8 +1,8 @@
-# R2 Drive Personal Edition
+# dx-wp（R2 Drive Personal Edition）
 
-R2 Drive 是面向单一所有者的小型自托管网盘和图床。它使用原生浏览器前端、Python HTTP 服务、SQLite 元数据和本地文件系统，不依赖前端构建链。
+`dx-wp`（原名 R2 Drive Personal Edition，GitHub 仓库与运行层保持 `torr9522/r2drive` / `r2-drive` 兼容）是面向单一所有者的小型自托管网盘和图床。它使用原生浏览器前端、统一内联线性 SVG 设计系统、Python HTTP 服务、SQLite 元数据和本地文件系统，不依赖前端构建链或外部 CDN。
 
-当前应用正式基线为 **v1.9.1**。正式安装脚本默认选择远程最新的 `vX.Y.Z` annotated tag，不直接部署 `main`。
+当前正式发布基线为 **v1.9.1**（`codex/dx-wp-design-system` 分支已完成 `dx-wp` 品牌升级与全站视觉统一候选验收，尚未发布新 Tag）。正式安装脚本默认选择远程最新的 `vX.Y.Z` annotated tag，不直接部署 `main`。
 
 ## 能力
 
@@ -50,7 +50,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/instal
 
 - [知识库索引](docs/README.md)
 - [当前交接基线](docs/CURRENT_BASELINE.md)
-- [架构](docs/ARCHITECTURE.md)与[功能规则](docs/FEATURES.md)
+- [架构](docs/ARCHITECTURE.md)、[设计系统](docs/DESIGN_SYSTEM.md)与[功能规则](docs/FEATURES.md)
 - [API](docs/API_REFERENCE.md)、[数据库](docs/DATABASE.md)与[存储](docs/STORAGE.md)
 - [开发](docs/DEVELOPMENT_GUIDE.md)、[测试](docs/TESTING.md)与[发布](docs/RELEASE_PROCESS.md)
 - [部署](docs/DEPLOYMENT.md)、[运维](docs/OPERATIONS.md)与[备份恢复](docs/BACKUP_RESTORE.md)

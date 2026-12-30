@@ -20,6 +20,7 @@
 - [上传流水线](UPLOAD_PIPELINE.md)
 - [分享和下载](SHARING.md)
 - [安全模型](SECURITY.md)
+- [设计系统与视觉规范（dx-wp）](DESIGN_SYSTEM.md)
 - [前端架构](architecture/frontend.md)
 - [后端架构](architecture/backend.md)
 - [认证架构](architecture/authentication.md)
