@@ -82,3 +82,13 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
 - `9d982c8`（测试加固）：消除 `tests/test_app.py` 中 `test_02` 下载统计读写的时序竞态（改用有界轮询），并新增 `test_10_root_guards_input_validation_and_public_method_gate`。
 
 将精确开发提交 `9d982c8` 部署到独立测试机（保留 `v1.9.1` Tag 便于对照和回滚）后完成全量回归：10/10 HTTP/SQLite 回归、10 场景模拟真人点击测试（0 缺陷、0 页面错误）以及官方全部三套 Playwright Chromium 验收脚本（`ui_regression_acceptance.mjs`、`file_management_acceptance.mjs`、`browser_acceptance.mjs`，页面错误均为 0）全部通过。测试临时文件、图片和目录已清理，SQLite `integrity_check=ok`。未修改 `main`、未移动 `v1.9.1` Tag，也未创建新正式 Release。
+
+## 文件操作图标体验重构与分享页失效专项调查（开发分支第二轮）
+
+2026-12-30 继续在 `codex/antigravity-audit-v1.9.1` 分支完成两项专项改进（全程先在开发机本地开发与测试，验证通过后再通过 SSH/git bundle 部署到独立测试机 `192.255.175.132` 验收）：
+
+- `7abe24e` & `51b8eda`（任务 A — 文件/文件夹操作图标体验重构）：将桌面端密集、轮廓接近的 Unicode/Emoji 按钮替换为统一 24×24 描边内联 SVG（零外链 CDN），按「组织（移动/上移/下移）| 分享与下载（下载/直链/分享页或文件夹分享）| 编辑（重命名）| 危险（删除）」4 个视觉分组配轻量竖线分隔；按钮最小点击区 32×32px，提供中文 `title`/`aria-label`/悬停 tooltip、语义配色（分享蓝、删除红）和键盘焦点环；超宽屏（`>=1680px`）自动展示短中文标签；移动端（`<=920px`）使用显式语义类名稳定保留 `[移动/上移/下移/更多]` 4 按钮与完整 Action Sheet。
+- `9818ea5`（任务 B — 分享页失效专项调查与加固）：完整追踪 `/public/<token>` 与 `/share/<token>` 前后端链路后，在实时环境复现了 `PATCH /api/drive/files/<id>/public {isPublic:true}` 对已公开文件无条件轮换 `share_token` 的缺陷（多标签页、双击或剪贴板失败后 UI 未刷新时再次触发会导致先前发出的 `/share/<token1>` 立刻 404，而后续复制的 `/public/<token2>` 正常）。修复方案：`set_public()`/`set_folder_public()` 在 `BEGIN IMMEDIATE` 中保持已公开有效 Token 幂等（私密再公开仍必然生成新 Token，不复活旧链接）；前端 `shareFile()`/`shareFilePage()`/`shareFolder()` 增加并发防重入锁、URL 前缀校验与 `finally` 必然同步 UI 状态；`/share/`、`/public/`、`/share/folder/` 容忍复制带入的首尾空白；`origin()`/`cookie_header()` 规范化多跳 `X-Forwarded-Proto`/`X-Forwarded-Host`；浏览器访问失效分享页返回友好 404 HTML。
+- `2d1fc3a`（测试补齐）：新增 `test_11_share_token_idempotency_whitespace_and_proxy_origin`，并将 `tests/browser_acceptance.mjs` 中对目录重命名按钮的定位从位置下标改为语义选择器 `button[title="重命名"]`。
+
+说明：用户反馈的「分享链接错误」原文并非 R2 Drive 源码内置报错文案（源码为「分享链接不存在或已失效」），且未获取生产原始失败链接、亦未连接生产机；因此本轮除修复已复现的代码根因外，仍如实标注该局限。测试机 `51b8eda` 通过 11/11 HTTP/SQLite 回归、Round-2 图标与无痕分享页/SHA256 专项验收、官方三套 Playwright 验收与 10 场景真人点击回归（页面错误 0），测试数据已清空，SQLite `integrity_check=ok`。

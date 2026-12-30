@@ -73,4 +73,4 @@ node tests/ui_regression_acceptance.mjs
 
 ## 已知时序问题与回归扩展
 
-`test_02_drive_upload_folder_and_range_statistics` 在 `v1.9.1` 中于响应 `read()` 后立即读取统计，可能在 `send_file()` 的 `finally` 提交前抢先读取。开发分支 `codex/antigravity-audit-v1.9.1`（`9d982c8`）已改为有界轮询等待目标计数，并新增 `test_10_root_guards_input_validation_and_public_method_gate` 覆盖 `root` 目录 `PATCH` 400 保护、非对象 JSON/非字符串名称 400 校验及 `/public/` 非 `GET/HEAD` 405 门禁。
+`test_02_drive_upload_folder_and_range_statistics` 在 `v1.9.1` 中于响应 `read()` 后立即读取统计，可能在 `send_file()` 的 `finally` 提交前抢先读取。开发分支 `codex/antigravity-audit-v1.9.1`（`9d982c8`、`2d1fc3a`）已改为有界轮询等待目标计数，并新增 `test_10_root_guards_input_validation_and_public_method_gate`（`root` 目录 `PATCH` 400 保护、非对象 JSON/非字符串名称 400 校验、`/public/` 405 门禁）与 `test_11_share_token_idempotency_whitespace_and_proxy_origin`（已公开重复 PATCH 幂等、首尾空白容忍、多跳代理头规范化、浏览器 404 HTML 与私密再公开轮换验证）。

@@ -2,7 +2,7 @@
 
 ## 文件分享
 
-公开文件同时需要 `is_public=1` 和非空 `share_token`。新上传默认公开。设为私密时清空 Token；重新公开生成新 Token，因此旧链接持续失效。
+公开文件同时需要 `is_public=1` 和非空 `share_token`。新上传默认公开。设为私密时清空 Token；由私密重新公开时生成新 Token，因此旧链接持续失效。开发分支 `9818ea5` 起，对已公开且持有有效 Token 的文件/目录重复发送 `PATCH {isPublic:true}` 保持幂等，不再意外轮换破坏已发出的分享页链接；同时 `/public/`、`/share/` 与 `/share/folder/` 会去除复制带入的首尾空白，浏览器访问失效分享页返回友好 404 HTML。
 
 - `/public/<token>`：当前直链。
 - `/public/<token>/<filename>`：历史兼容直链；文件名不参与定位。

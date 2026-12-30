@@ -26,12 +26,12 @@
 | GET | `/api/drive/folders` | 无 | 返回该用户全部 `drive` 目录 |
 | POST | `/api/drive/folders` | `{name,parentId}` | 创建默认公开目录 |
 | PATCH | `/api/drive/folders/<id>` | `{name}` | 重命名 |
-| PATCH | `/api/drive/folders/<id>/public` | `{isPublic}` | 公开时生成新 Token，私密时清空 |
+| PATCH | `/api/drive/folders/<id>/public` | `{isPublic}` | 设为公开时若无 Token 则生成新 Token（已公开保持幂等），私密时清空 |
 | DELETE | `/api/drive/folders/<id>` | 无 | 仅空目录；root 为 400，非空为 409 |
 | GET | `/api/drive/files?folderId=<id>` | query | 返回当前目录 `drive` 文件 |
 | POST | `/api/upload` | multipart | 上传默认公开文件 |
 | PATCH | `/api/drive/files/<id>` | `{name?,downloadLimitBytes?}` | 至少一个字段；限额为非负整数 byte 或 null |
-| PATCH | `/api/drive/files/<id>/public` | `{isPublic}` | 更新公开状态和 Token |
+| PATCH | `/api/drive/files/<id>/public` | `{isPublic}` | 更新公开状态和 Token（已公开且有 Token 时保持幂等；私密再公开生成新 Token） |
 | DELETE | `/api/drive/files/<id>` | 无 | 删除磁盘实体和记录 |
 | GET/HEAD | `/api/drive/files/<id>/download` | 可带 Range | 私有 attachment 下载 |
 
