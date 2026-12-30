@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -807,6 +808,233 @@ class R2DriveHttpTests(unittest.TestCase):
         for did in [child_a["id"], root_a["id"], root_b["id"]]:
             self.api("DELETE", f"/api/drive/folders/{did}")
         self.api("DELETE", f"/api/image-host/folders/{img_a['id']}")
+
+
+
+    def test_15_schema_migrations_readonly_audit_and_disaster_recovery(self):
+        # 1. Verify schema_migrations & PRAGMA user_version on running DB
+        db_path = Path(self.temp.name) / "drive.sqlite3"
+        with sqlite3.connect(db_path) as conn:
+            uv = conn.execute("PRAGMA user_version").fetchone()[0]
+            migs = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
+        self.assertEqual(uv, 4)
+        self.assertEqual(migs, [1, 2, 3, 4])
+
+        # 2. Verify read-only audit detects synthetic anomalies without modifying DB
+        with tempfile.TemporaryDirectory() as bad_dir:
+            bad_base = Path(bad_dir)
+            bad_db = bad_base / "drive.sqlite3"
+            bad_storage = bad_base / "storage" / "u1"
+            bad_storage.mkdir(parents=True, exist_ok=True)
+            real_file = bad_storage / "f1-ok.txt"
+            real_file.write_bytes(b"hello")
+            orphan_file = bad_storage / "orphan.bin"
+            orphan_file.write_bytes(b"orphan")
+            stray_tmp = bad_storage / "upload.tmp"
+            stray_tmp.write_bytes(b"partial")
+
+            with sqlite3.connect(bad_db) as conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, password_hash TEXT, salt TEXT, role TEXT, disabled INTEGER, created_at INTEGER);
+                    CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id TEXT, token_hash TEXT, csrf_token TEXT, expires_at INTEGER, created_at INTEGER);
+                    CREATE TABLE folders (id TEXT PRIMARY KEY, user_id TEXT, parent_id TEXT, name TEXT, share_token TEXT, folder_category TEXT, sort_order INTEGER, created_at INTEGER, updated_at INTEGER);
+                    CREATE TABLE files (id TEXT PRIMARY KEY, user_id TEXT, folder_id TEXT, name TEXT, storage_path TEXT, size INTEGER, content_type TEXT, download_count INTEGER, download_bytes INTEGER, download_limit_bytes INTEGER, is_public INTEGER, share_token TEXT, file_category TEXT, sort_order INTEGER, created_at INTEGER, updated_at INTEGER);
+                    INSERT INTO users VALUES ('u1','admin','h','s','admin',0,1);
+                    INSERT INTO folders VALUES ('cyc1','u1','cyc2','c1','t1','drive',0,1,1);
+                    INSERT INTO folders VALUES ('cyc2','u1','cyc1','c2','t2','drive',0,1,1);
+                    INSERT INTO folders VALUES ('imgd','u1','root','img','tok','image_host',0,1,1);
+                    INSERT INTO files VALUES ('f1','u1','imgd','ok.txt',?,999,'text/plain',0,0,NULL,1,'','drive',0,1,1);
+                    INSERT INTO files VALUES ('f2','u1','missing_dir','gone.txt','/nonexistent/gone.txt',5,'text/plain',0,0,NULL,0,'leftover','drive',0,1,1);
+                    """
+                    ,
+                )
+                conn.execute("UPDATE files SET storage_path = ? WHERE id = 'f1'", (str(real_file),))
+            import hashlib
+            before_sha = hashlib.sha256(bad_db.read_bytes()).hexdigest()
+            audit_proc = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "dxwp_audit.py"), "--data-dir", str(bad_base), "--json"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(audit_proc.returncode, 2, audit_proc.stdout + audit_proc.stderr)
+            report = json.loads(audit_proc.stdout)
+            self.assertTrue(report["readOnly"])
+            self.assertEqual(len(report["issues"]["missing_disk_files"]), 1)
+            self.assertGreaterEqual(len(report["issues"]["orphan_disk_files"]), 1)
+            self.assertEqual(len(report["issues"]["size_mismatches"]), 1)
+            self.assertEqual(len(report["issues"]["folder_cycles"]), 1)
+            self.assertEqual(len(report["issues"]["category_mismatches"]), 1)
+            self.assertGreaterEqual(len(report["issues"]["share_state_anomalies"]), 2)
+            self.assertEqual(len(report["issues"]["stray_temp_files"]), 1)
+            self.assertEqual(hashlib.sha256(bad_db.read_bytes()).hexdigest(), before_sha)
+            self.assertTrue(orphan_file.exists())
+
+        # 3. Full isolated Disaster Recovery test (Source -> Backup -> Blank Restore -> Independent Boot & Verify)
+        with tempfile.TemporaryDirectory() as dr_root:
+            dr_root_p = Path(dr_root)
+            src_dir = dr_root_p / "source-data"
+            bak_file = dr_root_p / "dxwp-dr-backup.tar.gz"
+            dst_dir = dr_root_p / "restored-data"
+
+            def start_instance(data_dir, port):
+                env = os.environ.copy()
+                env.update(R2_DRIVE_DATA=str(data_dir), R2_DRIVE_HOST="127.0.0.1", R2_DRIVE_PORT=str(port))
+                p = subprocess.Popen([sys.executable, "app.py"], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                dl = time.time() + 10
+                while time.time() < dl:
+                    try:
+                        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                        c.request("GET", "/api/status")
+                        if c.getresponse().status == 200:
+                            c.close()
+                            return p
+                        c.close()
+                    except OSError:
+                        time.sleep(0.05)
+                p.terminate()
+                raise RuntimeError(f"instance on {port} failed to start")
+
+            def call_inst(port, method, path, body=None, headers=None):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request(method, path, body=body, headers=headers or {})
+                r = c.getresponse()
+                raw = r.read()
+                rh = {k.lower(): v for k, v in r.getheaders()}
+                c.close()
+                return r.status, rh, raw
+
+            def mp_upload(port, cookie, csrf, ep, fname, data, ctype, fid="root"):
+                b = "----dr-" + uuid.uuid4().hex
+                body = (
+                    f"--{b}\r\nContent-Disposition: form-data; name=\"folderId\"\r\n\r\n{fid}\r\n"
+                    f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\n"
+                    f"Content-Type: {ctype}\r\n\r\n"
+                ).encode() + data + f"\r\n--{b}--\r\n".encode()
+                return call_inst(port, "POST", ep, body, {"Content-Type": f"multipart/form-data; boundary={b}", "Cookie": cookie, "X-CSRF-Token": csrf})
+
+            import base64, hashlib
+            png_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            dr_pw = secrets.token_urlsafe(16)
+            src_proc = start_instance(src_dir, 18094)
+            try:
+                s, rh, raw = call_inst(18094, "POST", "/api/initialize", json.dumps({"username": "dradmin", "password": dr_pw}).encode(), {"Content-Type": "application/json"})
+                self.assertEqual(s, 200)
+                cookie = rh["set-cookie"].split(";", 1)[0]
+                csrf = json.loads(raw)["csrfToken"]
+                ah = {"Content-Type": "application/json", "Cookie": cookie, "X-CSRF-Token": csrf}
+
+                # Multi-level folders + Chinese/special files + image + manual sort + download stats + traffic limit
+                _, _, r_d1 = call_inst(18094, "POST", "/api/drive/folders", json.dumps({"name": "工作归档", "parentId": "root"}).encode(), ah)
+                d1 = json.loads(r_d1)
+                _, _, r_d2 = call_inst(18094, "POST", "/api/drive/folders", json.dumps({"name": "子目录 #1", "parentId": d1["id"]}).encode(), ah)
+                d2 = json.loads(r_d2)
+                f1_bytes = b"dx-wp disaster recovery payload 0123456789"
+                f2_bytes = b"second file payload for sort order check"
+                _, _, r_f1 = mp_upload(18094, cookie, csrf, "/api/upload", "中文报告 & 测试.txt", f1_bytes, "text/plain", d2["id"])
+                f1 = json.loads(r_f1)
+                _, _, r_f2 = mp_upload(18094, cookie, csrf, "/api/upload", "second.txt", f2_bytes, "text/plain", d2["id"])
+                f2 = json.loads(r_f2)
+                # Manual reorder: f2 before f1
+                s_ro, _, _ = call_inst(18094, "POST", "/api/items/reorder", json.dumps({"category": "drive", "itemType": "file", "parentId": d2["id"], "ids": [f2["id"], f1["id"]]}).encode(), ah)
+                self.assertEqual(s_ro, 200)
+                # Set traffic limit & trigger 1 real download for stats
+                s_lm, _, _ = call_inst(18094, "PATCH", f"/api/drive/files/{f1['id']}", json.dumps({"downloadLimitBytes": 51200}).encode(), ah)
+                self.assertEqual(s_lm, 200)
+                s_dl, _, dl_body = call_inst(18094, "GET", url_path(f1["publicUrl"]))
+                self.assertEqual(s_dl, 200)
+                self.assertEqual(dl_body, f1_bytes)
+                # Wait briefly for finally download stat commit
+                for _ in range(40):
+                    _, _, flist = call_inst(18094, "GET", f"/api/drive/files?folderId={d2['id']}", headers={"Cookie": cookie})
+                    cur = [x for x in json.loads(flist) if x["id"] == f1["id"]][0]
+                    if cur["downloadCount"] >= 1:
+                        break
+                    time.sleep(0.05)
+                # Image host upload
+                s_im, _, r_im = mp_upload(18094, cookie, csrf, "/api/image-host/upload", "dr-logo.png", png_bytes, "image/png", "root")
+                self.assertEqual(s_im, 200)
+                im = json.loads(r_im)
+
+                # Run manual backup while source is active (WAL + Online Backup API!)
+                bak_proc = subprocess.run(
+                    [sys.executable, str(ROOT / "tools" / "dxwp_backup.py"), "backup", "--data-dir", str(src_dir), "--output", str(bak_file)],
+                    capture_output=True, text=True, check=True,
+                )
+                bak_info = json.loads(bak_proc.stdout)
+                self.assertTrue(bak_info["ok"])
+                self.assertEqual(bak_info["counts"]["files"], 3)
+            finally:
+                src_proc.terminate()
+                src_proc.wait(timeout=5)
+                if src_proc.stdout:
+                    src_proc.stdout.close()
+                if src_proc.stderr:
+                    src_proc.stderr.close()
+
+            # Remove source directory completely to prove zero hidden dependency on original data!
+            shutil.rmtree(src_dir)
+
+            # Verify restore refuses non-empty target by default
+            non_empty = dr_root_p / "non-empty"
+            non_empty.mkdir()
+            (non_empty / "keep.txt").write_text("safe", encoding="utf-8")
+            refused = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "dxwp_backup.py"), "restore", "--backup", str(bak_file), "--target-dir", str(non_empty)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual((non_empty / "keep.txt").read_text(encoding="utf-8"), "safe")
+
+            # Restore into brand-new blank directory
+            res_proc = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "dxwp_backup.py"), "restore", "--backup", str(bak_file), "--target-dir", str(dst_dir)],
+                capture_output=True, text=True, check=True,
+            )
+            res_info = json.loads(res_proc.stdout)
+            self.assertTrue(res_info["ok"])
+            self.assertEqual(res_info["verifiedFiles"], 3)
+
+            # Read-only audit on restored dir must report 0 anomalies
+            clean_audit = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "dxwp_audit.py"), "--data-dir", str(dst_dir), "--json"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(json.loads(clean_audit.stdout)["totalIssues"], 0)
+
+            # Boot completely independent instance on port 18095 & verify everything!
+            dst_proc = start_instance(dst_dir, 18095)
+            try:
+                s_l, rh_l, raw_l = call_inst(18095, "POST", "/api/login", json.dumps({"username": "dradmin", "password": dr_pw}).encode(), {"Content-Type": "application/json"})
+                self.assertEqual(s_l, 200)
+                r_cookie = rh_l["set-cookie"].split(";", 1)[0]
+
+                # Verify folder hierarchy & manual sort order preserved
+                _, _, flist_r = call_inst(18095, "GET", f"/api/drive/files?folderId={d2['id']}", headers={"Cookie": r_cookie})
+                items_r = json.loads(flist_r)
+                self.assertEqual([x["id"] for x in items_r], [f2["id"], f1["id"]])
+                f1_r = [x for x in items_r if x["id"] == f1["id"]][0]
+                self.assertEqual(f1_r["downloadCount"], 1)
+                self.assertEqual(f1_r["downloadBytes"], len(f1_bytes))
+                self.assertEqual(f1_r["downloadLimitBytes"], 51200)
+
+                # Verify original share URLs (file share, direct link, folder share, image host URL) and SHA256!
+                s_sh, _, _ = call_inst(18095, "GET", url_path(f1["shareUrl"]))
+                self.assertEqual(s_sh, 200)
+                s_fd, _, fd_body = call_inst(18095, "GET", url_path(f1["publicUrl"]))
+                self.assertEqual(s_fd, 200)
+                self.assertEqual(hashlib.sha256(fd_body).hexdigest(), hashlib.sha256(f1_bytes).hexdigest())
+                s_fs, _, _ = call_inst(18095, "GET", url_path(d1["shareUrl"]))
+                self.assertEqual(s_fs, 200)
+                s_im2, _, im_body = call_inst(18095, "GET", url_path(im["publicUrl"]))
+                self.assertEqual(s_im2, 200)
+                self.assertEqual(hashlib.sha256(im_body).hexdigest(), hashlib.sha256(png_bytes).hexdigest())
+            finally:
+                dst_proc.terminate()
+                dst_proc.wait(timeout=5)
+                if dst_proc.stdout:
+                    dst_proc.stdout.close()
+                if dst_proc.stderr:
+                    dst_proc.stderr.close()
 
 
 if __name__ == "__main__":
