@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import hashlib
+import hmac
 import html
 import http.cookies
 import json
@@ -572,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
         password = body.get("password") or ""
         with db() as conn:
             user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-        if not user or user["disabled"] or hash_password(password, user["salt"]) != user["password_hash"]:
+        if not user or user["disabled"] or not hmac.compare_digest(hash_password(password, user["salt"]), user["password_hash"]):
             raise HttpError(401, "用户名或密码错误")
         return self.create_session(user)
 
@@ -642,6 +643,8 @@ class Handler(BaseHTTPRequestHandler):
         self.json(folder_dto(row, self.origin()))
 
     def rename_folder(self, user, folder_id):
+        if folder_id == "root":
+            raise HttpError(400, "不能重命名根目录")
         name = clean_name(self.read_json().get("name"), "文件夹名称", 1, 80)
         self.assert_folder(user, folder_id)
         with db() as conn:
@@ -650,6 +653,8 @@ class Handler(BaseHTTPRequestHandler):
         self.json(folder_dto(row, self.origin()))
 
     def set_folder_public(self, user, folder_id):
+        if folder_id == "root":
+            raise HttpError(400, "不能修改根目录分享状态")
         body = self.read_json()
         is_public = 1 if body.get("isPublic") else 0
         self.assert_folder(user, folder_id)
@@ -662,9 +667,11 @@ class Handler(BaseHTTPRequestHandler):
     def delete_folder(self, user, folder_id):
         if folder_id == "root":
             raise HttpError(400, "不能删除根目录")
-        self.assert_folder(user, folder_id)
         with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT parent_id FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (folder_id, user["id"])).fetchone()
+            if not row:
+                raise HttpError(404, "文件夹不存在")
             c1 = conn.execute("SELECT COUNT(*) AS c FROM folders WHERE user_id = ? AND parent_id = ? AND folder_category = 'drive'", (user["id"], folder_id)).fetchone()["c"]
             c2 = conn.execute("SELECT COUNT(*) AS c FROM files WHERE user_id = ? AND folder_id = ? AND file_category = 'drive'", (user["id"], folder_id)).fetchone()["c"]
             if c1 or c2:
@@ -741,6 +748,8 @@ class Handler(BaseHTTPRequestHandler):
         self.json(image_folder_dto(row, self.origin()))
 
     def rename_image_host_folder(self, user, folder_id):
+        if folder_id == "root":
+            raise HttpError(400, "不能重命名根目录")
         name = clean_name(self.read_json().get("name"), "文件夹名称", 1, 80)
         self.assert_image_folder(user, folder_id)
         with db() as conn:
@@ -751,9 +760,11 @@ class Handler(BaseHTTPRequestHandler):
     def delete_image_host_folder(self, user, folder_id):
         if folder_id == "root":
             raise HttpError(400, "不能删除根目录")
-        self.assert_image_folder(user, folder_id)
         with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT parent_id FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'image_host'", (folder_id, user["id"])).fetchone()
+            if not row:
+                raise HttpError(404, "图床文件夹不存在")
             folders = conn.execute("SELECT COUNT(*) AS c FROM folders WHERE user_id = ? AND parent_id = ? AND folder_category = 'image_host'", (user["id"], folder_id)).fetchone()["c"]
             files = conn.execute("SELECT COUNT(*) AS c FROM files WHERE user_id = ? AND folder_id = ? AND file_category = 'image_host'", (user["id"], folder_id)).fetchone()["c"]
             if folders or files:
@@ -1119,6 +1130,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_file(row)
 
     def public_file(self, path):
+        if self.command not in ("GET", "HEAD"):
+            raise HttpError(405, "方法不允许")
         token = urllib.parse.unquote(path.split("/")[2] if len(path.split("/")) > 2 else "")
         with db() as conn:
             row = conn.execute("SELECT * FROM files WHERE share_token = ? AND is_public = 1", (token,)).fetchone()
@@ -1369,9 +1382,12 @@ class Handler(BaseHTTPRequestHandler):
         if length > MAX_JSON_BYTES:
             raise HttpError(413, "JSON 请求体过大")
         try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
         except Exception:
             raise HttpError(400, "请求体必须是 JSON")
+        if not isinstance(data, dict):
+            raise HttpError(400, "请求体必须是 JSON 对象")
+        return data
 
     def cookie(self):
         raw = self.headers.get("cookie") or ""
@@ -1572,7 +1588,11 @@ def parse_download_limit(value):
 
 
 def clean_name(value, label, min_len, max_len):
-    name = (value or "").strip()
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise HttpError(400, f"{label}必须是字符串")
+    name = value.strip()
     if len(name) < min_len:
         raise HttpError(400, f"{label}太短")
     if len(name) > max_len:
