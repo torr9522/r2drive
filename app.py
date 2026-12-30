@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import urllib.parse
 import uuid
@@ -33,7 +34,79 @@ FAVICON_SVG = (
 )
 FAVICON_DATA_URI = "data:image/svg+xml," + urllib.parse.quote(FAVICON_SVG, safe="")
 COOKIE_NAME = "r2_drive_session"
+CSRF_COOKIE_NAME = "dx_csrf"
 SESSION_SECONDS = 30 * 86400
+
+
+class LoginRateLimiter:
+    MAX_KEYS = 4096
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._buckets = {}
+
+    def _cfg(self):
+        def env_int(name, default, minimum=1):
+            try:
+                return max(minimum, int(os.environ.get(name, str(default))))
+            except ValueError:
+                return default
+        window = env_int("R2_DRIVE_LOGIN_WINDOW_SEC", 300, 1)
+        max_user = env_int("R2_DRIVE_LOGIN_MAX_ATTEMPTS", 5, 1)
+        max_ip = env_int("R2_DRIVE_LOGIN_IP_MAX_ATTEMPTS", 15, max_user)
+        cooldown = env_int("R2_DRIVE_LOGIN_COOLDOWN_SEC", 60, 1)
+        max_cooldown = env_int("R2_DRIVE_LOGIN_MAX_COOLDOWN_SEC", 300, cooldown)
+        return window, max_user, max_ip, cooldown, max_cooldown
+
+    def _prune(self, current, window):
+        if len(self._buckets) < 512:
+            return
+        stale = [k for k, v in self._buckets.items() if v["blocked_until"] <= current and not [t for t in v["fails"] if current - t < window]]
+        for k in stale:
+            del self._buckets[k]
+        if len(self._buckets) >= self.MAX_KEYS:
+            oldest = sorted(self._buckets.items(), key=lambda kv: kv[1]["last_seen"])[: len(self._buckets) - self.MAX_KEYS + 256]
+            for k, _ in oldest:
+                del self._buckets[k]
+
+    def check(self, ip, username):
+        current = time.time()
+        window, _, _, _, _ = self._cfg()
+        keys = [(ip, (username or "").strip().lower()), (ip, "*")]
+        with self._lock:
+            self._prune(current, window)
+            retry = 0
+            for key in keys:
+                entry = self._buckets.get(key)
+                if entry and entry["blocked_until"] > current:
+                    retry = max(retry, int(entry["blocked_until"] - current) + 1)
+            return retry
+
+    def record_failure(self, ip, username):
+        current = time.time()
+        window, max_user, max_ip, cooldown, max_cooldown = self._cfg()
+        targets = [((ip, (username or "").strip().lower()), max_user), ((ip, "*"), max_ip)]
+        with self._lock:
+            self._prune(current, window)
+            for key, limit in targets:
+                entry = self._buckets.get(key) or {"fails": [], "blocked_until": 0.0, "strikes": 0, "last_seen": current}
+                entry["fails"] = [t for t in entry["fails"] if current - t < window]
+                entry["fails"].append(current)
+                entry["last_seen"] = current
+                if len(entry["fails"]) >= limit:
+                    entry["strikes"] = min(entry["strikes"] + 1, 4)
+                    duration = min(max_cooldown, cooldown * (2 ** (entry["strikes"] - 1)))
+                    entry["blocked_until"] = max(entry["blocked_until"], current + duration)
+                    entry["fails"] = []
+                self._buckets[key] = entry
+
+    def record_success(self, ip, username):
+        key = (ip, (username or "").strip().lower())
+        with self._lock:
+            self._buckets.pop(key, None)
+
+
+LOGIN_LIMITER = LoginRateLimiter()
 MAX_NAME = 180
 MAX_UPLOAD_BYTES = int(os.environ.get("R2_DRIVE_MAX_UPLOAD_BYTES", str(10 * 1024**3)))
 MAX_JSON_BYTES = 1024 * 1024
@@ -340,7 +413,7 @@ INDEX_HTML = r"""<!doctype html>
 <body><div id="app" class="splash">正在载入...</div>
 <script src="/vendor/sortablejs/Sortable.min.js"></script>
 <script>
-const S={view:"loading",siteName:"dx-wp",username:"",role:"",folders:[],files:[],imageFiles:[],imageFolders:[],folder:"root",imageFolder:"root",search:"",error:"",toast:"",toastPriorityUntil:0,stats:{totalFiles:0,totalBytes:0},uploads:[],uploadQueue:[],uploading:false,limitModal:null,driveModal:null,driveMoreModal:null,imagePreview:null,imageDeleteModal:null,imageBatchDeleteModal:false,imageMoveModal:null,imageMoreModal:null,imageFolderModal:null,imageFolderDeleteModal:null,moveModal:null,sharePending:new Set(),driveSelected:new Set(),selectedImageIds:new Set(),selectedImageFolderIds:new Set(),imageViewMode:localStorage.getItem("r2_image_view_mode")==="list"?"list":"grid",sortables:[],sortPending:Promise.resolve()};
+const S={view:"loading",siteName:"dx-wp",username:"",role:"",csrfToken:"",folders:[],files:[],imageFiles:[],imageFolders:[],folder:"root",imageFolder:"root",search:"",error:"",toast:"",toastPriorityUntil:0,stats:{totalFiles:0,totalBytes:0},uploads:[],uploadQueue:[],uploading:false,limitModal:null,driveModal:null,driveMoreModal:null,imagePreview:null,imageDeleteModal:null,imageBatchDeleteModal:false,imageMoveModal:null,imageMoreModal:null,imageFolderModal:null,imageFolderDeleteModal:null,moveModal:null,sharePending:new Set(),driveSelected:new Set(),selectedImageIds:new Set(),selectedImageFolderIds:new Set(),imageViewMode:localStorage.getItem("r2_image_view_mode")==="list"?"list":"grid",sortables:[],sortPending:Promise.resolve()};
 const $=id=>document.getElementById(id), app=$("app");
 const ICONS={move:'<path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10"/><path d="m9 16 3-3-3-3"/>',up:'<path d="m18 15-6-6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>',download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',link:'<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',sharePage:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',shareFolder:'<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>',rename:'<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',delete:'<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',more:'<circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/>',drive:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',image:'<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',logOut:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',refresh:'<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',menu:'<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>',search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',folderPlus:'<path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',upload:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',uploadCloud:'<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/>',grip:'<circle cx="9" cy="6" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.1" fill="currentColor" stroke="none"/>',parent:'<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>',file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',archive:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 12h.01"/><path d="M10 16h.01"/><path d="M10 8h.01"/>',pdf:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M9 11h3"/>',apk:'<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',exe:'<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',disc:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>',video:'<rect width="18" height="14" x="3" y="5" rx="2"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/>',audio:'<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',eye:'<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',eyeOff:'<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',grid:'<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',list:'<line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/>',code:'<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',check:'<polyline points="20 6 9 17 4 12"/>',brand:'<path d="M4 9.5a2 2 0 0 1 2-2h3.6l1.7 2H18a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8.5z"/><path d="M9 14.5h6"/>'};
 function svgIcon(name){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||""}</svg>`}
@@ -352,7 +425,8 @@ function formatExactDecimal(val,digits=6){return Number(val.toFixed(digits)).toS
 function limitPartsFromBytes(bytes){if(bytes==null)return{value:"",unit:"GB"};if(bytes===0)return{value:"0",unit:"GB"};const GB=1024**3,MB=1024**2,KB=1024;if(bytes>=GB)return{value:formatExactDecimal(bytes/GB,6),unit:"GB"};if(bytes>=MB)return{value:formatExactDecimal(bytes/MB,6),unit:"MB"};if(bytes>=KB)return{value:formatExactDecimal(bytes/KB,6),unit:"KB"};return{value:String(bytes),unit:"B"}}
 function actionBtn(icon,title,onClick,cls="",label=""){return `<button type="button" class="${cls}" onclick="${onClick}" title="${esc(title)}" aria-label="${esc(title)}" data-tip="${esc(title)}">${svgIcon(icon)}${label?`<span class="action-label">${esc(label)}</span>`:""}</button>`}
 init();
-async function init(){try{const st=await api("/api/status");S.siteName=st.siteName;document.title=S.siteName;if(!st.initialized){S.view="init";return render()}try{const me=await api("/api/me");S.username=me.username;S.role=me.role;S.view="drive";await refresh()}catch{S.view="login";render()}}catch(e){S.error=e.message;S.view="login";render()}}
+function getCsrfToken(){if(S.csrfToken)return S.csrfToken;const m=document.cookie.match(/(?:^|;\s*)dx_csrf=([^;]+)/);return m?decodeURIComponent(m[1]):""}
+async function init(){try{const st=await api("/api/status");S.siteName=st.siteName;document.title=S.siteName;if(!st.initialized){S.view="init";return render()}try{const me=await api("/api/me");S.username=me.username;S.role=me.role;S.csrfToken=me.csrfToken||getCsrfToken();S.view="drive";await refresh()}catch{S.view="login";render()}}catch(e){S.error=e.message;S.view="login";render()}}
 async function refresh(){const [folders,files,stats]=await Promise.all([api("/api/drive/folders"),api(`/api/drive/files?folderId=${enc(S.folder)}`),api("/api/stats")]);S.folders=folders;S.files=files;S.stats=stats;render()}
 async function refreshImageHost(preserveScroll=false){const scroll=preserveScroll?imageScrollTop():0;const [folders,files]=await Promise.all([api("/api/image-host/folders"),api(`/api/image-host/files?folderId=${enc(S.imageFolder)}`)]);S.imageFolders=folders;S.imageFiles=files;S.selectedImageIds=new Set([...S.selectedImageIds].filter(id=>files.some(f=>f.id===id)));S.selectedImageFolderIds=new Set([...S.selectedImageFolderIds].filter(id=>folders.some(f=>f.id===id&&f.parentId===S.imageFolder)));render();if(preserveScroll)requestAnimationFrame(()=>restoreImageScroll(scroll))}
 function goDrive(){S.view="drive";S.search="";S.error="";clearAllSelections();refresh()}
@@ -409,9 +483,9 @@ function imageHost(){
   drop.ondrop=e=>{e.preventDefault();e.stopPropagation();drop.classList.remove("drag");enqueueImageFiles(e.dataTransfer.files)};
   bindImageModal();
 }
-async function submitInit(e){e.preventDefault();const btn=e.target.querySelector("button.primary");if(btn){if(btn.disabled)return;btn.disabled=true;btn.textContent="初始化中..."}try{const me=await api("/api/initialize",{method:"POST",body:JSON.stringify(fd(e))});S.error="";S.username=me.username;S.role=me.role;S.view="drive";await refresh()}catch(err){S.error=err.message;render()}}
-async function submitLogin(e){e.preventDefault();const btn=e.target.querySelector("button.primary");if(btn){if(btn.disabled)return;btn.disabled=true;btn.textContent="登录中..."}try{const me=await api("/api/login",{method:"POST",body:JSON.stringify(fd(e))});S.error="";S.username=me.username;S.role=me.role;S.view="drive";await refresh()}catch(err){S.error=err.message;render()}}
-async function logout(){closeDrawer();try{await api("/api/logout",{method:"POST"})}catch{}S.view="login";S.error="";S.search="";S.folder="root";S.imageFolder="root";S.files=[];S.folders=[];S.imageFiles=[];S.imageFolders=[];S.uploads=[];S.uploadQueue=[];S.limitModal=null;S.driveModal=null;S.driveMoreModal=null;S.moveModal=null;S.imagePreview=null;S.imageDeleteModal=null;S.imageBatchDeleteModal=false;S.imageMoreModal=null;S.imageFolderModal=null;S.imageFolderDeleteModal=null;clearAllSelections();render()}
+async function submitInit(e){e.preventDefault();const btn=e.target.querySelector("button.primary");if(btn){if(btn.disabled)return;btn.disabled=true;btn.textContent="初始化中..."}try{const me=await api("/api/initialize",{method:"POST",body:JSON.stringify(fd(e))});S.error="";S.username=me.username;S.role=me.role;S.csrfToken=me.csrfToken||getCsrfToken();S.view="drive";await refresh()}catch(err){S.error=err.message;render()}}
+async function submitLogin(e){e.preventDefault();const btn=e.target.querySelector("button.primary");if(btn){if(btn.disabled)return;btn.disabled=true;btn.textContent="登录中..."}try{const me=await api("/api/login",{method:"POST",body:JSON.stringify(fd(e))});S.error="";S.username=me.username;S.role=me.role;S.csrfToken=me.csrfToken||getCsrfToken();S.view="drive";await refresh()}catch(err){S.error=err.message;render()}}
+async function logout(){closeDrawer();try{await api("/api/logout",{method:"POST"})}catch{}S.csrfToken="";S.view="login";S.error="";S.search="";S.folder="root";S.imageFolder="root";S.files=[];S.folders=[];S.imageFiles=[];S.imageFolders=[];S.uploads=[];S.uploadQueue=[];S.limitModal=null;S.driveModal=null;S.driveMoreModal=null;S.moveModal=null;S.imagePreview=null;S.imageDeleteModal=null;S.imageBatchDeleteModal=false;S.imageMoreModal=null;S.imageFolderModal=null;S.imageFolderDeleteModal=null;clearAllSelections();render()}
 function openDriveInput(kind,id,name){S.driveModal={mode:"input",kind,id:id||null,name:name||""};renderPreservingScroll();focusWithoutScroll("driveActionName")}
 function openDriveConfirm(kind,id,name){S.driveModal={mode:"confirm",kind,id,name:name||""};renderPreservingScroll()}
 function closeDriveModal(){S.driveModal=null;renderPreservingScroll()}
@@ -438,14 +512,14 @@ function enqueueFiles(files,kind){const targetFolderId=kind==="imageHost"?S.imag
 function enqueueDriveFiles(files){enqueueFiles(files,"drive")}
 function enqueueImageFiles(files){enqueueFiles(files,"imageHost")}
 async function processNext(){if(S.uploading)return;const t=S.uploadQueue.shift();if(!t)return;S.uploading=true;await uploadTask(t);S.uploading=false;processNext()}
-async function uploadTask(t){t.status="uploading";t.progress=0;updateUploadDom();try{const data=new FormData();data.append("folderId",t.targetFolderId);data.append("file",t.file);const xhr=new XMLHttpRequest();await new Promise((res,rej)=>{xhr.upload.onprogress=e=>{if(e.lengthComputable){t.progress=Math.min(99,Math.round(e.loaded/e.total*100));updateUploadDom()}};xhr.onload=()=>xhr.status>=200&&xhr.status<300?res():rej(new Error(parseErr(xhr.responseText)));xhr.onerror=()=>rej(new Error("网络错误"));xhr.open("POST",t.kind==="imageHost"?"/api/image-host/upload":"/api/upload");xhr.send(data)});t.progress=100;t.status="done";updateUploadDom();toast("上传完成");await refreshUploadedTarget(t)}catch(e){t.status="failed";t.message=e.message;updateUploadDom();toast(`上传失败：${e.message}`,true)}finally{delete t.file}}
+async function uploadTask(t){t.status="uploading";t.progress=0;updateUploadDom();try{const data=new FormData();data.append("folderId",t.targetFolderId);data.append("file",t.file);const xhr=new XMLHttpRequest();await new Promise((res,rej)=>{xhr.upload.onprogress=e=>{if(e.lengthComputable){t.progress=Math.min(99,Math.round(e.loaded/e.total*100));updateUploadDom()}};xhr.onload=()=>xhr.status>=200&&xhr.status<300?res():rej(new Error(parseErr(xhr.responseText)));xhr.onerror=()=>rej(new Error("网络错误"));xhr.open("POST",t.kind==="imageHost"?"/api/image-host/upload":"/api/upload");const ct=getCsrfToken();if(ct)xhr.setRequestHeader("X-CSRF-Token",ct);xhr.send(data)});t.progress=100;t.status="done";updateUploadDom();toast("上传完成");await refreshUploadedTarget(t)}catch(e){t.status="failed";t.message=e.message;updateUploadDom();toast(`上传失败：${e.message}`,true)}finally{delete t.file}}
 function updateUploadDom(){const drive=$("driveUploads"),images=$("imageUploads");if(drive){const tasks=S.uploads.filter(t=>t.kind!=="imageHost");drive.innerHTML=tasks.map(taskHtml).join("");drive.hidden=!tasks.length}if(images){const tasks=S.uploads.filter(t=>t.kind==="imageHost");images.innerHTML=tasks.map(imageTaskHtml).join("");images.hidden=!tasks.length}}
 function addDriveMobileActions(){document.querySelectorAll(".drive-folder-group>[data-item-id],.drive-file-group>[data-item-id]").forEach(row=>{const actions=row.querySelector(".actions");if(!actions||actions.querySelector(".mobile-drive-more-button"))return;const button=document.createElement("button");button.type="button";button.className="mobile-drive-more-button";button.title="更多操作";button.setAttribute("aria-label","更多操作");button.innerHTML=svgIcon("more");button.onclick=()=>openDriveMore(row.dataset.itemType,row.dataset.itemId);actions.appendChild(button)})}
 function filterVisibleItems(){const query=S.search.trim().toLocaleLowerCase(),drive=S.view==="drive",selector=drive?".drive-folder-group>[data-item-id],.drive-file-group>[data-item-id]":".image-folder-group>[data-item-id],.image-file-group>[data-item-id]";if(drive)addDriveMobileActions();const nodes=[...document.querySelectorAll(selector)];let matches=0;for(const node of nodes){const label=node.querySelector(".name b,.image-info b,.image-list-name b,.image-folder-card>b"),visible=!query||Boolean(label?.textContent.toLocaleLowerCase().includes(query));node.hidden=!visible;if(visible)matches++}const contentEmpty=document.querySelector(drive?".drive-empty":".image-empty"),searchEmpty=document.querySelector(".search-empty");if(contentEmpty)contentEmpty.hidden=nodes.length>0||Boolean(query);if(searchEmpty)searchEmpty.hidden=!query||matches>0}
 async function refreshUploadedTarget(t){if(t.kind==="drive"&&S.view==="drive"&&S.folder===t.targetFolderId)await reloadDriveItems();else if(t.kind==="imageHost"&&S.view==="imageHost"&&S.imageFolder===t.targetFolderId)await reloadImageItems()}
 async function reloadDriveItems(){const [folders,files,stats]=await Promise.all([api("/api/drive/folders"),api(`/api/drive/files?folderId=${enc(S.folder)}`),api("/api/stats")]);S.folders=folders;S.files=files;S.stats=stats;S.driveSelected=new Set([...S.driveSelected].filter(key=>{const [type,id]=key.split(":");return type==="folder"?folders.some(f=>f.id===id&&f.parentId===S.folder):files.some(f=>f.id===id)}));const folderGroup=document.querySelector(".drive-folder-group"),fileGroup=document.querySelector(".drive-file-group"),empty=document.querySelector(".drive-empty");if(folderGroup)folderGroup.innerHTML=folders.filter(x=>x.parentId===S.folder).map(folderRow).join("");if(fileGroup)fileGroup.innerHTML=files.map(fileRow).join("");if(empty)empty.hidden=folders.some(x=>x.parentId===S.folder)||files.length;const driveSummary=`共 ${S.stats.totalFiles} 个文件 · ${fmtSize(S.stats.totalBytes)}`;const hMuted=document.querySelector(".work>header:not(.mobile-header) p.muted"),mSub=document.querySelector(".mobile-header .mobile-title small");if(hMuted)hMuted.textContent=driveSummary;if(mSub)mSub.textContent=driveSummary;filterVisibleItems();updateManagementBar("drive");initSortables("drive")}
 async function reloadImageItems(){const [folders,files]=await Promise.all([api("/api/image-host/folders"),api(`/api/image-host/files?folderId=${enc(S.imageFolder)}`)]);S.imageFolders=folders;S.imageFiles=files;S.selectedImageIds=new Set([...S.selectedImageIds].filter(id=>files.some(f=>f.id===id)));S.selectedImageFolderIds=new Set([...S.selectedImageFolderIds].filter(id=>folders.some(f=>f.id===id&&f.parentId===S.imageFolder)));const folderGroup=document.querySelector(".image-folder-group"),fileGroup=document.querySelector(".image-file-group"),empty=document.querySelector(".image-empty"),renderer=S.imageViewMode==="list"?imageListRow:imageCard,currentFolders=folders.filter(x=>x.parentId===S.imageFolder);if(folderGroup)folderGroup.innerHTML=currentFolders.map(imageFolderCard).join("");if(fileGroup)fileGroup.innerHTML=files.map(renderer).join("");if(empty)empty.hidden=currentFolders.length||files.length;const imgSummary=`${files.length} 张图片`;const hMuted=document.querySelector(".work>header:not(.mobile-header) p.muted"),mSub=document.querySelector(".mobile-header .mobile-title small");if(hMuted)hMuted.textContent=imgSummary;if(mSub)mSub.textContent=imgSummary;filterVisibleItems();updateImageSelectionDom();initSortables("image_host")}
-async function api(path,opt={}){const h=new Headers(opt.headers||{});if(opt.body&&typeof opt.body==="string")h.set("content-type","application/json");const r=await fetch(path,{...opt,headers:h});const tx=await r.text();const d=tx?JSON.parse(tx):null;if(!r.ok)throw new Error(d?.error||`请求失败 (${r.status})`);return d}
+async function api(path,opt={}){const h=new Headers(opt.headers||{});if(opt.body&&typeof opt.body==="string")h.set("content-type","application/json");const m=String(opt.method||"GET").toUpperCase();if(m!=="GET"&&m!=="HEAD"&&!h.has("x-csrf-token")){const ct=getCsrfToken();if(ct)h.set("x-csrf-token",ct)}const r=await fetch(path,{...opt,headers:h});const tx=await r.text();const d=tx?JSON.parse(tx):null;if(!r.ok)throw new Error(d?.error||`请求失败 (${r.status})`);return d}
 function imageCard(f){const selected=S.selectedImageIds.has(f.id),id=esc(f.id);return `<article class="image-card ${selected?"selected":""}" data-image-id="${id}" data-item-id="${id}" data-item-type="file"><button type="button" data-select-id="${id}" class="image-select ${selected?"selected":""}" onclick="event.stopPropagation();toggleImageSelection('${id}')" title="选择" aria-label="选择">${selected?"✓":""}</button><button type="button" class="drag-handle" title="拖动排序" aria-label="拖动排序">${svgIcon("grip")}</button><button type="button" class="image-thumb" onclick="previewImage('${id}')" title="预览"><img src="${esc(f.publicUrl)}" alt="${esc(f.name)}" loading="lazy"></button><div class="image-info"><b title="${esc(f.name)}">${esc(f.name)}</b><small>${fmtSize(f.size)} · ${fmtDate(f.updatedAt)}</small></div><div class="image-actions mobile-primary-actions"><button type="button" class="secondary" onclick="previewImage('${id}')">${svgIcon("eye")}<span>预览</span></button><button type="button" class="secondary share-tint" onclick="copyImageFormat('${id}','direct')">${svgIcon("link")}<span>复制直链</span></button><button type="button" class="secondary mobile-more-button" onclick="openImageMore('${id}')">更多</button><button type="button" class="secondary share-tint mobile-hidden-action" onclick="copyImageFormat('${id}','markdown')">复制 Markdown</button><button type="button" class="secondary share-tint mobile-hidden-action" onclick="copyImageFormat('${id}','html')">复制 HTML</button><button type="button" class="secondary mobile-hidden-action" onclick="openMove('image_host',[{type:'file',id:'${id}'}])">${svgIcon("move")}<span>移动</span></button><button type="button" class="secondary reorder-button" onclick="moveOrder('image_host','file','${id}',-1)" title="上移" aria-label="上移">${svgIcon("up")}</button><button type="button" class="secondary reorder-button" onclick="moveOrder('image_host','file','${id}',1)" title="下移" aria-label="下移">${svgIcon("down")}</button><button type="button" class="secondary danger-action mobile-hidden-action" onclick="openImageDelete('${id}')">${svgIcon("delete")}<span>删除</span></button></div></article>`}
 function imageListRow(f){const selected=S.selectedImageIds.has(f.id),id=esc(f.id);return `<article class="image-list-row ${selected?"selected":""}" data-image-id="${id}" data-item-id="${id}" data-item-type="file"><button type="button" data-select-id="${id}" class="image-select image-list-select ${selected?"selected":""}" onclick="toggleImageSelection('${id}')" title="选择" aria-label="选择">${selected?"✓":""}</button><button type="button" class="drag-handle" title="拖动排序" aria-label="拖动排序">${svgIcon("grip")}</button><img src="${esc(f.publicUrl)}" alt="${esc(f.name)}" loading="lazy" onclick="previewImage('${id}')"><div class="image-list-name"><b title="${esc(f.name)}">${esc(f.name)}</b><small class="image-list-meta">${esc(f.contentType||"图片")}</small></div><span class="image-list-size">${fmtSize(f.size)}</span><span class="image-list-date">${fmtDate(f.updatedAt)}</span><div class="image-list-actions mobile-primary-actions"><button type="button" class="secondary" onclick="previewImage('${id}')">预览</button><button type="button" class="secondary share-tint" onclick="copyImageFormat('${id}','direct')">直链</button><button type="button" class="secondary mobile-more-button" onclick="openImageMore('${id}')">更多</button><button type="button" class="secondary share-tint mobile-hidden-action" onclick="copyImageFormat('${id}','markdown')">Markdown</button><button type="button" class="secondary share-tint mobile-hidden-action" onclick="copyImageFormat('${id}','html')">HTML</button><button type="button" class="secondary mobile-hidden-action" onclick="openMove('image_host',[{type:'file',id:'${id}'}])">移动</button><button type="button" class="secondary reorder-button" onclick="moveOrder('image_host','file','${id}',-1)" title="上移" aria-label="上移">${svgIcon("up")}</button><button type="button" class="secondary reorder-button" onclick="moveOrder('image_host','file','${id}',1)" title="下移" aria-label="下移">${svgIcon("down")}</button><button type="button" class="secondary danger-action mobile-hidden-action" onclick="openImageDelete('${id}')">删除</button></div></article>`}
 function imageFolderCard(f){const selected=S.selectedImageFolderIds.has(f.id),id=esc(f.id);return `<article class="image-folder-card ${selected?"selected":""}" data-item-id="${id}" data-item-type="folder" onclick="enterImageFolder('${id}')"><button type="button" class="item-select ${selected?"selected":""}" onclick="event.stopPropagation();toggleImageFolderSelection('${id}')" title="选择" aria-label="选择">${selected?"✓":""}</button><button type="button" class="drag-handle" onclick="event.stopPropagation()" title="拖动排序" aria-label="拖动排序">${svgIcon("grip")}</button><div class="image-folder-ico" aria-hidden="true">${svgIcon("drive")}</div><b title="${esc(f.name)}">${esc(f.name)}</b><small>${f.imageCount||0} 张图片</small><div class="image-actions"><button type="button" class="secondary" onclick="event.stopPropagation();openMove('image_host',[{type:'folder',id:'${id}'}])">${svgIcon("move")}<span>移动</span></button><button type="button" class="secondary reorder-button" onclick="event.stopPropagation();moveOrder('image_host','folder','${id}',-1)" title="上移" aria-label="上移">${svgIcon("up")}</button><button type="button" class="secondary reorder-button" onclick="event.stopPropagation();moveOrder('image_host','folder','${id}',1)" title="下移" aria-label="下移">${svgIcon("down")}</button><button type="button" class="secondary" onclick="event.stopPropagation();openImageFolderRename('${id}')">${svgIcon("rename")}<span>重命名</span></button><button type="button" class="secondary danger-action" onclick="event.stopPropagation();openImageFolderDelete('${id}')">${svgIcon("delete")}<span>删除</span></button></div></article>`}
@@ -530,10 +604,11 @@ function enc(s){return encodeURIComponent(s)}
 
 
 class HttpError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, headers=None):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.headers = headers
 
 
 def init_db():
@@ -593,6 +668,7 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_files_share ON files(share_token);
             """
         )
+        ensure_column(conn, "sessions", "csrf_token", "TEXT")
         ensure_column(conn, "folders", "share_token", "TEXT")
         ensure_column(conn, "folders", "folder_category", "TEXT NOT NULL DEFAULT 'drive'")
         ensure_column(conn, "files", "download_count", "INTEGER NOT NULL DEFAULT 0")
@@ -676,6 +752,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.route()
 
+    def do_PUT(self):
+        self.route()
+
     def do_PATCH(self):
         self.route()
 
@@ -699,10 +778,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/vendor/sortablejs/Sortable.min.js" and self.command in ("GET", "HEAD"):
                 return self.send_asset(os.path.join(SOURCE_DIR, "vendor", "sortablejs", "Sortable.min.js"), "text/javascript; charset=utf-8")
             if self.command in ("GET", "HEAD"):
-                return self.html(INDEX_HTML.replace("<title>dx-wp</title>", f"<title>{html.escape(SITE_NAME)}</title>"))
+                return self.html(INDEX_HTML.replace("<title>dx-wp</title>", f"<title>{html.escape(SITE_NAME)}</title>"), kind="spa")
             raise HttpError(404, "Not found")
         except HttpError as exc:
-            self.json({"error": exc.message}, exc.status)
+            self.json({"error": exc.message}, exc.status, headers=exc.headers)
         except Exception:
             self.json({"error": "服务器错误"}, 500)
 
@@ -712,15 +791,22 @@ class Handler(BaseHTTPRequestHandler):
                 count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
             return self.json({"initialized": count > 0, "siteName": SITE_NAME})
         if self.command == "POST" and path == "/api/initialize":
+            self.verify_same_origin()
             return self.initialize()
         if self.command == "POST" and path == "/api/login":
+            self.verify_same_origin()
             return self.login()
         if self.command == "POST" and path == "/api/logout":
             return self.logout()
 
         user = self.require_auth()
+        if self.command in ("POST", "PUT", "PATCH", "DELETE"):
+            self.verify_csrf(user)
         if self.command == "GET" and path == "/api/me":
-            return self.json({"username": user["username"], "role": user["role"]})
+            hdrs = []
+            if not self.csrf_cookie():
+                hdrs.append(("Set-Cookie", self.csrf_cookie_header(user["_csrf_token"], SESSION_SECONDS)))
+            return self.json({"username": user["username"], "role": user["role"], "csrfToken": user["_csrf_token"]}, headers=hdrs or None)
         if self.command == "GET" and path == "/api/stats":
             return self.stats(user)
         if self.command == "GET" and path == "/api/image-host/files":
@@ -807,30 +893,53 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_json()
         username = (body.get("username") or "").strip()
         password = body.get("password") or ""
+        ip = self.client_ip()
+        retry_after = LOGIN_LIMITER.check(ip, username)
+        if retry_after > 0:
+            raise HttpError(429, f"登录失败次数过多，请在 {retry_after} 秒后重试", headers={"Retry-After": str(retry_after)})
         with db() as conn:
             user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
         if not user or user["disabled"] or not hmac.compare_digest(hash_password(password, user["salt"]), user["password_hash"]):
+            LOGIN_LIMITER.record_failure(ip, username)
             raise HttpError(401, "用户名或密码错误")
+        LOGIN_LIMITER.record_success(ip, username)
         return self.create_session(user)
 
     def logout(self):
+        self.verify_same_origin()
         token = self.cookie()
         if token:
             with db() as conn:
+                session_row = conn.execute(
+                    "SELECT id, csrf_token FROM sessions WHERE token_hash = ? AND expires_at > ?",
+                    (sha256(token), now()),
+                ).fetchone()
+                if session_row and session_row["csrf_token"]:
+                    self.verify_csrf({"_csrf_token": session_row["csrf_token"]})
                 conn.execute("DELETE FROM sessions WHERE token_hash = ?", (sha256(token),))
-        self.json({"ok": True}, headers={"Set-Cookie": self.cookie_header("", 0)})
+        self.json(
+            {"ok": True},
+            headers=[
+                ("Set-Cookie", self.csrf_cookie_header("", 0)),
+                ("Set-Cookie", self.cookie_header("", 0)),
+            ],
+        )
 
     def create_session(self, user):
         token = secrets.token_urlsafe(36)
+        csrf_token = secrets.token_urlsafe(32)
         with db() as conn:
             conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now(),))
             conn.execute(
-                "INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
-                (str(uuid.uuid4()), user["id"], sha256(token), now() + SESSION_SECONDS, now()),
+                "INSERT INTO sessions (id, user_id, token_hash, csrf_token, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), user["id"], sha256(token), csrf_token, now() + SESSION_SECONDS, now()),
             )
         self.json(
-            {"username": user["username"], "role": user["role"]},
-            headers={"Set-Cookie": self.cookie_header(token, SESSION_SECONDS)},
+            {"username": user["username"], "role": user["role"], "csrfToken": csrf_token},
+            headers=[
+                ("Set-Cookie", self.csrf_cookie_header(csrf_token, SESSION_SECONDS)),
+                ("Set-Cookie", self.cookie_header(token, SESSION_SECONDS)),
+            ],
         )
 
     def require_auth(self):
@@ -839,12 +948,17 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(401, "请先登录")
         with db() as conn:
             row = conn.execute(
-                "SELECT users.* FROM sessions JOIN users ON sessions.user_id = users.id WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
+                "SELECT users.*, sessions.id AS _session_id, sessions.csrf_token AS _csrf_token FROM sessions JOIN users ON sessions.user_id = users.id WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
                 (sha256(token), now()),
             ).fetchone()
-        if not row or row["disabled"]:
-            raise HttpError(401, "请先登录")
-        return row
+            if not row or row["disabled"]:
+                raise HttpError(401, "请先登录")
+            user = dict(row)
+            if not user.get("_csrf_token"):
+                csrf_token = secrets.token_urlsafe(32)
+                conn.execute("UPDATE sessions SET csrf_token = ? WHERE id = ?", (csrf_token, user["_session_id"]))
+                user["_csrf_token"] = csrf_token
+        return user
 
     def stats(self, user):
         with db() as conn:
@@ -1640,6 +1754,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
                 self.send_header("Accept-Ranges", "bytes")
+                self.send_security_headers("public")
                 self.end_headers()
                 return
         start, end = byte_range if byte_range else (0, size - 1)
@@ -1648,6 +1763,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(206 if byte_range else 200)
         self.send_header("Content-Type", row["content_type"])
         self.send_header("Accept-Ranges", "bytes")
+        self.send_security_headers("public")
         self.send_header("Content-Length", str(content_length))
         if byte_range:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
@@ -1736,10 +1852,20 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "请求体必须是 JSON 对象")
         return data
 
-    def cookie(self):
+    def _parse_cookies(self):
         raw = self.headers.get("cookie") or ""
-        cookies = http.cookies.SimpleCookie(raw)
-        return cookies[COOKIE_NAME].value if COOKIE_NAME in cookies else None
+        cookies = http.cookies.SimpleCookie()
+        try:
+            cookies.load(raw)
+        except http.cookies.CookieError:
+            return {}
+        return {k: m.value for k, m in cookies.items()}
+
+    def cookie(self):
+        return self._parse_cookies().get(COOKIE_NAME)
+
+    def csrf_cookie(self):
+        return self._parse_cookies().get(CSRF_COOKIE_NAME)
 
     def is_trusted_proxy(self):
         if os.environ.get("R2_DRIVE_TRUST_PROXY") == "1":
@@ -1751,6 +1877,25 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return False
 
+    def client_ip(self):
+        peer = (self.client_address[0] if self.client_address else "unknown").strip()
+        if self.is_trusted_proxy():
+            xff = self.headers.get("x-forwarded-for") or ""
+            for part in xff.split(","):
+                cand = part.strip()
+                try:
+                    ipaddress.ip_address(cand)
+                    return cand
+                except ValueError:
+                    continue
+            xri = (self.headers.get("x-real-ip") or "").strip()
+            try:
+                ipaddress.ip_address(xri)
+                return xri
+            except ValueError:
+                pass
+        return peer
+
     def forwarded_proto(self):
         if not self.is_trusted_proxy():
             return "http"
@@ -1761,6 +1906,10 @@ class Handler(BaseHTTPRequestHandler):
         secure = "; Secure" if self.forwarded_proto() == "https" else ""
         return f"{COOKIE_NAME}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"
 
+    def csrf_cookie_header(self, value, max_age):
+        secure = "; Secure" if self.forwarded_proto() == "https" else ""
+        return f"{CSRF_COOKIE_NAME}={value}; Path=/; SameSite=Lax; Max-Age={max_age}{secure}"
+
     def origin(self):
         proto = self.forwarded_proto()
         trusted_host = self.headers.get("x-forwarded-host") if self.is_trusted_proxy() else None
@@ -1770,11 +1919,57 @@ class Handler(BaseHTTPRequestHandler):
             host = f"127.0.0.1:{self.server.server_port}"
         return f"{proto}://{host}"
 
-    def html(self, body, status=200):
+    def verify_same_origin(self):
+        fetch_site = (self.headers.get("sec-fetch-site") or "").strip().lower()
+        if fetch_site and fetch_site not in ("same-origin", "none"):
+            raise HttpError(403, "跨站请求被拒绝")
+        expected = self.origin().lower()
+        req_origin = (self.headers.get("origin") or "").strip()
+        if req_origin:
+            if req_origin.lower() == "null" or req_origin.rstrip("/").lower() != expected:
+                raise HttpError(403, "来源域名不匹配")
+            return
+        referer = (self.headers.get("referer") or "").strip()
+        if referer:
+            parsed = urllib.parse.urlsplit(referer)
+            ref_origin = f"{parsed.scheme}://{parsed.netloc}".lower() if parsed.scheme and parsed.netloc else ""
+            if not ref_origin or ref_origin != expected:
+                raise HttpError(403, "来源域名不匹配")
+
+    def verify_csrf(self, user):
+        self.verify_same_origin()
+        expected = user.get("_csrf_token") or ""
+        provided = (self.headers.get("x-csrf-token") or "").strip()
+        if not expected or not provided or not hmac.compare_digest(provided, expected):
+            raise HttpError(403, "安全校验失败，请刷新页面后重试")
+
+    def send_security_headers(self, kind="api"):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if kind in ("share", "public"):
+            self.send_header("Referrer-Policy", "no-referrer")
+        else:
+            self.send_header("Referrer-Policy", "same-origin")
+        if kind in ("spa", "share", "api"):
+            self.send_header("X-Frame-Options", "DENY")
+        if kind in ("spa", "share"):
+            self.send_header("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+        if kind == "share":
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            )
+        elif kind == "spa":
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+            )
+
+    def html(self, body, status=200, kind="share"):
         data = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        self.send_security_headers(kind)
         self.end_headers()
         if self.command == "HEAD":
             return
@@ -1788,6 +1983,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache_control)
+        self.send_security_headers("asset")
         self.end_headers()
         if self.command != "HEAD":
             try:
@@ -1809,8 +2005,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        for key, value in (headers or {}).items():
-            self.send_header(key, value)
+        self.send_security_headers("api")
+        if isinstance(headers, dict):
+            for key, value in headers.items():
+                self.send_header(key, value)
+        elif headers:
+            for key, value in headers:
+                self.send_header(key, value)
         self.end_headers()
         try:
             self.wfile.write(data)

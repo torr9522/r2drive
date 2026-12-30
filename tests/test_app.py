@@ -55,6 +55,7 @@ class R2DriveHttpTests(unittest.TestCase):
         )
         assert status == 200, body
         cls.cookie = headers["set-cookie"].split(";", 1)[0]
+        cls.csrf_token = json.loads(body).get("csrfToken", "")
 
     @classmethod
     def tearDownClass(cls):
@@ -63,11 +64,13 @@ class R2DriveHttpTests(unittest.TestCase):
         cls.temp.cleanup()
 
     @classmethod
-    def request(cls, method, path, body=None, headers=None, authenticated=False):
+    def request(cls, method, path, body=None, headers=None, authenticated=False, include_csrf=True):
         conn = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=10)
         headers = dict(headers or {})
         if authenticated:
             headers["Cookie"] = cls.cookie
+            if include_csrf and method.upper() in ("POST", "PUT", "PATCH", "DELETE") and "X-CSRF-Token" not in headers and "x-csrf-token" not in headers:
+                headers["X-CSRF-Token"] = cls.csrf_token
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
         payload = response.read()
@@ -583,6 +586,139 @@ class R2DriveHttpTests(unittest.TestCase):
         status, _, updated = self.api("PATCH", f"/api/drive/files/{uploaded['id']}", {"downloadLimitBytes": 5120})
         self.assertEqual((status, updated["downloadLimitBytes"]), (200, 5120))
         self.assertEqual(self.api("DELETE", f"/api/drive/files/{uploaded['id']}")[0], 200)
+
+
+
+    def test_13_csrf_rate_limit_and_security_headers(self):
+        # 1. Security headers on SPA, API, and share pages
+        status, spa_headers, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(spa_headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(spa_headers.get("x-frame-options"), "DENY")
+        self.assertEqual(spa_headers.get("referrer-policy"), "same-origin")
+        self.assertIn("frame-ancestors 'none'", spa_headers.get("content-security-policy", ""))
+        self.assertIn("object-src 'none'", spa_headers.get("content-security-policy", ""))
+
+        # 2. Missing/invalid CSRF token rejected with 403 on state-changing authenticated API
+        status, _, body = self.request(
+            "POST", "/api/drive/folders",
+            json.dumps({"name": "csrf-blocked", "parentId": "root"}).encode(),
+            {"Content-Type": "application/json"},
+            authenticated=True,
+            include_csrf=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("安全校验失败", body.decode())
+
+        status, _, _ = self.request(
+            "POST", "/api/drive/folders",
+            json.dumps({"name": "csrf-wrong", "parentId": "root"}).encode(),
+            {"Content-Type": "application/json", "X-CSRF-Token": "wrong-token"},
+            authenticated=True,
+            include_csrf=False,
+        )
+        self.assertEqual(status, 403)
+
+        # 3. Cross-origin Origin & Sec-Fetch-Site rejected with 403 even with valid CSRF token
+        status, _, _ = self.request(
+            "POST", "/api/drive/folders",
+            json.dumps({"name": "csrf-origin", "parentId": "root"}).encode(),
+            {"Content-Type": "application/json", "Origin": "https://evil.example"},
+            authenticated=True,
+        )
+        self.assertEqual(status, 403)
+
+        status, _, _ = self.request(
+            "POST", "/api/drive/folders",
+            json.dumps({"name": "csrf-fetch-site", "parentId": "root"}).encode(),
+            {"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
+            authenticated=True,
+        )
+        self.assertEqual(status, 403)
+
+        # 4. Share page has strict zero-script CSP and no-referrer
+        status, _, f = self.upload("/api/upload", "csp-check.txt", b"hello-csp", "text/plain")
+        self.assertEqual(status, 200)
+        status, sh_hdrs, _ = self.request("GET", url_path(f["shareUrl"]))
+        self.assertEqual(status, 200)
+        self.assertEqual(sh_hdrs.get("referrer-policy"), "no-referrer")
+        self.assertIn("default-src 'none'", sh_hdrs.get("content-security-policy", ""))
+        self.assertNotIn("script-src", sh_hdrs.get("content-security-policy", ""))
+        status, _, _ = self.api("DELETE", f"/api/drive/files/{f['id']}")
+        self.assertEqual(status, 200)
+
+        # 5. Legacy session with NULL csrf_token upgrades seamlessly on /api/me
+        db_path = Path(self.temp.name) / "drive.sqlite3"
+        legacy_tok = secrets.token_urlsafe(32)
+        import hashlib
+        with sqlite3.connect(db_path) as conn:
+            uid = conn.execute("SELECT id FROM users LIMIT 1").fetchone()[0]
+            conn.execute(
+                "INSERT INTO sessions (id, user_id, token_hash, csrf_token, expires_at, created_at) VALUES (?, ?, ?, NULL, ?, ?)",
+                (str(uuid.uuid4()), uid, hashlib.sha256(legacy_tok.encode()).hexdigest(), int(time.time()) + 3600, int(time.time())),
+            )
+        status, _, me_raw = self.request("GET", "/api/me", headers={"Cookie": f"r2_drive_session={legacy_tok}"})
+        self.assertEqual(status, 200)
+        upgraded_csrf = json.loads(me_raw)["csrfToken"]
+        self.assertTrue(len(upgraded_csrf) >= 20)
+        status, _, _ = self.request("POST", "/api/logout", headers={"Cookie": f"r2_drive_session={legacy_tok}", "X-CSRF-Token": upgraded_csrf})
+        self.assertEqual(status, 200)
+
+        # 6. Login failure rate limiting in isolated fast-cooldown server (never locks out different IP!)
+        with tempfile.TemporaryDirectory() as rl_dir:
+            rl_port = 18092
+            env = os.environ.copy()
+            env.update(
+                R2_DRIVE_DATA=rl_dir,
+                R2_DRIVE_HOST="127.0.0.1",
+                R2_DRIVE_PORT=str(rl_port),
+                R2_DRIVE_LOGIN_MAX_ATTEMPTS="3",
+                R2_DRIVE_LOGIN_WINDOW_SEC="60",
+                R2_DRIVE_LOGIN_COOLDOWN_SEC="2",
+            )
+            proc = subprocess.Popen([sys.executable, "app.py"], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                def rl_req(method, path, data=None, extra=None):
+                    c = http.client.HTTPConnection("127.0.0.1", rl_port, timeout=10)
+                    h = {"Content-Type": "application/json"}
+                    if extra:
+                        h.update(extra)
+                    c.request(method, path, body=json.dumps(data).encode() if data is not None else None, headers=h)
+                    r = c.getresponse()
+                    raw = r.read()
+                    rh = {k.lower(): v for k, v in r.getheaders()}
+                    c.close()
+                    return r.status, rh, raw
+
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    try:
+                        if rl_req("GET", "/api/status")[0] == 200:
+                            break
+                    except OSError:
+                        time.sleep(0.05)
+
+                pw = secrets.token_urlsafe(16)
+                self.assertEqual(rl_req("POST", "/api/initialize", {"username": "admin", "password": pw})[0], 200)
+                # 3 failed attempts from attacker IP
+                for _ in range(3):
+                    s, _, _ = rl_req("POST", "/api/login", {"username": "admin", "password": "wrong-password"}, {"X-Forwarded-For": "203.0.113.10"})
+                    self.assertEqual(s, 401)
+                # 4th attempt from attacker IP -> 429 with Retry-After
+                s, rh, body = rl_req("POST", "/api/login", {"username": "admin", "password": pw}, {"X-Forwarded-For": "203.0.113.10"})
+                self.assertEqual(s, 429)
+                self.assertTrue(int(rh.get("retry-after", "0")) >= 1)
+                self.assertIn("登录失败次数过多", body.decode())
+                # Admin from a different IP is NOT locked out!
+                s_other, _, _ = rl_req("POST", "/api/login", {"username": "admin", "password": pw}, {"X-Forwarded-For": "198.51.100.25"})
+                self.assertEqual(s_other, 200)
+                # After cooldown expires, attacker IP auto-recovers
+                time.sleep(2.2)
+                s_rec, _, _ = rl_req("POST", "/api/login", {"username": "admin", "password": pw}, {"X-Forwarded-For": "203.0.113.10"})
+                self.assertEqual(s_rec, 200)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":
