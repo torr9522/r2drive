@@ -163,7 +163,7 @@ try {
     });
     if (!row) throw new Error("no visible folder action row");
     const before = window.scrollY;
-    row.querySelectorAll(".actions button")[1].click();
+    row.querySelector('.actions button[title="重命名"]').click();
     return before;
   });
   await page.locator("#driveActionForm").waitFor();

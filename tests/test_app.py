@@ -514,6 +514,51 @@ class R2DriveHttpTests(unittest.TestCase):
         self.assertEqual(self.request("DELETE", pub_path)[0], 405)
         self.assertEqual(self.api("DELETE", f"/api/drive/files/{uploaded['id']}")[0], 200)
 
+    def test_11_share_token_idempotency_whitespace_and_proxy_origin(self):
+        content = b"share-idempotent-payload"
+        status, _, uploaded = self.upload("/api/upload", "测试 #1 & 2.txt", content, "text/plain")
+        self.assertEqual(status, 200)
+        orig_share = url_path(uploaded["shareUrl"])
+        orig_pub = url_path(uploaded["publicUrl"])
+
+        # Repeated PATCH {isPublic: true} on already-public file must preserve active token
+        status, _, repeated = self.api("PATCH", f"/api/drive/files/{uploaded['id']}/public", {"isPublic": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(url_path(repeated["shareUrl"]), orig_share)
+        self.assertEqual(url_path(repeated["publicUrl"]), orig_pub)
+        self.assertEqual(self.request("GET", orig_share)[0], 200)
+        self.assertEqual(self.request("GET", orig_share + "%20")[0], 200)
+        self.assertEqual(self.request("GET", orig_pub + "%20")[0], 200)
+
+        # Multi-hop X-Forwarded-Proto & X-Forwarded-Host must normalize cleanly
+        status, _, body = self.request(
+            "GET", "/api/drive/files?folderId=root",
+            headers={"X-Forwarded-Proto": "https, http", "X-Forwarded-Host": "drive.example.com, proxy.local"},
+            authenticated=True,
+        )
+        self.assertEqual(status, 200)
+        rows = json.loads(body)
+        matched = next(r for r in rows if r["id"] == uploaded["id"])
+        self.assertTrue(matched["shareUrl"].startswith("https://drive.example.com/share/"))
+        self.assertTrue(matched["publicUrl"].startswith("https://drive.example.com/public/"))
+
+        # Browser HTML 404 for invalid share page vs private revocation
+        status, headers, body = self.request("GET", "/share/nonexistent-token", headers={"Accept": "text/html"})
+        self.assertEqual(status, 404)
+        self.assertIn("text/html", headers["content-type"])
+        self.assertIn("分享链接不存在或已失效", body.decode())
+
+        # Private -> Public MUST still rotate token so old link stays 404
+        self.assertEqual(self.api("PATCH", f"/api/drive/files/{uploaded['id']}/public", {"isPublic": False})[0], 200)
+        self.assertEqual(self.request("GET", orig_share)[0], 404)
+        self.assertEqual(self.request("GET", orig_pub)[0], 404)
+        status, _, republished = self.api("PATCH", f"/api/drive/files/{uploaded['id']}/public", {"isPublic": True})
+        self.assertEqual(status, 200)
+        self.assertNotEqual(url_path(republished["shareUrl"]), orig_share)
+        self.assertEqual(self.request("GET", orig_share)[0], 404)
+        self.assertEqual(self.request("GET", url_path(republished["shareUrl"]))[0], 200)
+        self.assertEqual(self.api("DELETE", f"/api/drive/files/{uploaded['id']}")[0], 200)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
