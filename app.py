@@ -227,9 +227,10 @@ INDEX_HTML = r"""<!doctype html>
     .ico-audio{background:#f0fdfa;color:#0d9488}
     .ico-file{background:#f1f5f9;color:#475569}
     .ico-parent{background:#f1f5f9;color:#64748b}
-    .name{gap:10px;padding:6px 0}
-    .name b{font-size:13px;font-weight:650;color:var(--text)}
-    .name small{font-size:11px;color:var(--faint)}
+    .name{gap:10px;padding:6px 0;min-width:0;overflow:hidden}
+    .name>span:last-child{min-width:0;flex:1;overflow:hidden}
+    .name b{display:block;font-size:13px;font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .name small{display:block;font-size:11px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .drag-handle{color:var(--faint);border-color:transparent;background:transparent}
     .drag-handle:hover{background:var(--soft);color:var(--text-sub);border-color:var(--border)}
     .drag-handle svg{width:15px;height:15px}
@@ -280,15 +281,24 @@ INDEX_HTML = r"""<!doctype html>
     .view-toggle button{height:30px;display:inline-flex;align-items:center;gap:5px;font-weight:650;color:var(--text-sub)}
     .view-toggle button svg{width:14px;height:14px}
     .view-toggle button.active{background:var(--surface);color:var(--accent);font-weight:750}
+    .image-grid .sort-group{grid-template-columns:repeat(auto-fill,minmax(220px,260px))}
     .image-card{border-color:var(--border);border-radius:10px;transition:border-color .14s,box-shadow .14s}
     .image-card:hover{border-color:#cbd5e1;box-shadow:0 4px 14px #0f172a0d}
     .image-folder-card{border-color:var(--border);border-radius:10px;cursor:pointer;transition:border-color .14s,box-shadow .14s}
     .image-folder-card:hover{border-color:var(--accent-border);box-shadow:0 4px 14px #2563eb14}
     .image-folder-ico{width:44px;height:44px;border-radius:10px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center}
     .image-folder-ico svg{width:22px;height:22px}
-    .image-list .image-folder-card .image-folder-ico{width:36px;height:36px;border-radius:8px}
-    .image-list .image-folder-card .image-folder-ico svg{width:18px;height:18px}
-    .image-list-row{border-color:var(--border);border-radius:9px;transition:background .12s,border-color .12s}
+    .image-list .image-folder-card{min-height:62px;display:grid;grid-template-columns:28px 28px 40px minmax(0,1fr) auto;grid-template-areas:"select drag icon name actions";align-items:center;justify-items:start;gap:10px;padding:8px 12px;text-align:left}
+    .image-list .image-folder-card>.item-select{position:static;left:auto;top:auto;grid-area:select}
+    .image-list .image-folder-card>.drag-handle{position:static;right:auto;top:auto;grid-area:drag}
+    .image-list .image-folder-card>.image-folder-ico{grid-area:icon;width:36px;height:36px;border-radius:8px}
+    .image-list .image-folder-card>.image-folder-ico svg{width:18px;height:18px}
+    .image-list .image-folder-card>b{grid-area:name;align-self:start;padding-top:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .image-list .image-folder-card>small{grid-area:name;align-self:end;padding-top:22px;font-size:11px}
+    .image-list .image-folder-card>.image-actions{grid-area:actions;padding:0;justify-content:flex-end;flex-wrap:nowrap}
+    .image-list-row{grid-template-columns:28px 28px 52px minmax(0,1fr) 82px 138px minmax(0,330px);border-color:var(--border);border-radius:9px;transition:background .12s,border-color .12s}
+    .image-list-row>.drag-handle{position:static;right:auto;top:auto;grid-column:2}
+    .image-list-row>img{grid-column:3}
     .image-list-row:hover{background:#f8fafc;border-color:#cbd5e1}
     .image-actions .secondary,.image-list-actions .secondary{height:30px;padding:0 8px;font-size:11px;gap:4px}
     .image-actions .secondary svg,.image-list-actions .secondary svg{width:13px;height:13px}
@@ -302,6 +312,11 @@ INDEX_HTML = r"""<!doctype html>
       .mobile-nav{display:none!important}
     }
     @media(max-width:920px){
+      .image-grid .sort-group{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+      .image-list .image-folder-card{grid-template-columns:34px 36px minmax(0,1fr);grid-template-areas:"select icon name" "actions actions actions";row-gap:8px}
+      .image-list .image-folder-card>.image-actions{justify-content:flex-start;flex-wrap:wrap;width:100%}
+      .image-list-row{grid-template-columns:32px 48px minmax(0,1fr);grid-template-areas:"select thumb name" "select thumb meta" "actions actions actions"}
+      .image-list-row>img{grid-column:auto;grid-area:thumb}
       .work>header:not(.mobile-header){display:none!important}
       .mobile-header{display:flex!important;align-items:center;gap:10px;margin-bottom:12px!important;padding:4px 0 10px;border-bottom:1px solid var(--border)}
       .mobile-header .mobile-title b{font-size:17px;font-weight:800}
@@ -313,7 +328,12 @@ INDEX_HTML = r"""<!doctype html>
       .drop .drive-drop-title:after{content:'点击上方按钮选择文件上传';font-size:13px;font-weight:650;color:var(--text-sub)}
       .row{min-height:68px;padding:10px 12px;border-radius:10px;border-color:var(--border)}
       .row .size-cell{padding-left:44px;font-size:11px;color:var(--muted)}
+      .image-folder-card>.image-actions{justify-content:center}
       .toast{left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));justify-content:center}
+    }
+    @media(max-width:560px){
+      .image-grid .sort-group{grid-template-columns:minmax(0,1fr)}
+      .image-thumb{max-height:220px}
     }
   </style>
 </head>
@@ -352,7 +372,7 @@ function drive(){
   document.querySelector(".drive-empty")?.insertAdjacentHTML("afterend",'<div class="empty search-empty" hidden>没有找到匹配内容</div>');
   app.insertAdjacentHTML("afterbegin",drawerHtml("drive"));
   if(S.driveMoreModal)app.insertAdjacentHTML("beforeend",driveMoreSheet());
-  document.querySelector(".work").insertAdjacentHTML("afterbegin",mobileHeader("我的网盘",`共 ${S.stats.totalFiles} 个文件 · ${fmtSize(S.stats.totalBytes)}`,"refresh()","drive"));
+  document.querySelector(".work>header").insertAdjacentHTML("afterend",mobileHeader("我的网盘",`共 ${S.stats.totalFiles} 个文件 · ${fmtSize(S.stats.totalBytes)}`,"refresh()","drive"));
   updateUploadDom();
   filterVisibleItems();
   initSortables("drive");
@@ -373,7 +393,7 @@ function imageHost(){
   app.innerHTML=`<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("imageHost")}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div class="header-title-row"><h1>我的图床</h1><p class="muted">${files.length} 张图片</p></div><button type="button" class="icon" onclick="refreshImageHost()" title="刷新" aria-label="刷新">${svgIcon("refresh")}</button></header>${S.error?`<div class="alert"><span>${esc(S.error)}</span><button type="button" onclick="S.error='';render()" aria-label="关闭">${svgIcon("x")}</button></div>`:""}<section class="image-toolbar"><div class="crumbs">${imageCrumbs()}</div><div class="view-toggle"><button type="button" class="${view==="grid"?"active":""}" onclick="setImageViewMode('grid')">${svgIcon("grid")}<span>图片模式</span></button><button type="button" class="${view==="list"?"active":""}" onclick="setImageViewMode('list')">${svgIcon("list")}<span>列表模式</span></button></div><button type="button" class="secondary" onclick="openImageFolderCreate()">${svgIcon("folderPlus")}<span>新建文件夹</span></button><button type="button" id="imageSelectAll" class="secondary" onclick="toggleSelectAll()">${allSelected?"取消全选":"全选"}</button><span class="search-wrap">${svgIcon("search")}<input class="search" id="imageSearch" placeholder="搜索当前目录" value="${esc(S.search)}"></span></section>${managementBar("image_host")}<section class="image-drop" id="imageDrop" tabindex="0" role="button"><span class="drop-ico" aria-hidden="true">${svgIcon("uploadCloud")}</span><div class="image-drop-text"><b>拖拽图片到这里上传</b><small>或点击选择图片（JPG、JPEG、PNG、WEBP、GIF）</small></div><input id="imageFileInput" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,image/jpeg,image/png,image/webp,image/gif" multiple></section><section class="uploads image-uploads" id="imageUploads"></section><section class="${view==="list"?"image-list":"image-grid"}"><div class="sort-group image-folder-group" data-sort-type="folder">${folders.map(imageFolderCard).join("")}</div><div class="sort-group image-file-group" data-sort-type="file">${files.map(view==="list"?imageListRow:imageCard).join("")}</div><div class="empty image-empty" ${folders.length||files.length?"hidden":""}>还没有图片</div></section></section>${imagePreviewModal()}${imageDeleteModal()}${imageFolderModal()}${imageFolderDeleteModal()}${batchDeleteModal()}${moveModalHtml()}<div class="toast" id="appToast" ${S.toast?"":"hidden"}>${esc(S.toast)}</div></main>`;
   document.querySelector(".image-empty")?.insertAdjacentHTML("afterend",'<div class="empty search-empty" hidden>没有找到匹配内容</div>');
   app.insertAdjacentHTML("afterbegin",drawerHtml("imageHost"));
-  document.querySelector(".work").insertAdjacentHTML("afterbegin",mobileHeader("我的图床",`${files.length} 张图片`,"refreshImageHost()","imageHost"));
+  document.querySelector(".work>header").insertAdjacentHTML("afterend",mobileHeader("我的图床",`${files.length} 张图片`,"refreshImageHost()","imageHost"));
   if(S.imageMoreModal)app.insertAdjacentHTML("beforeend",imageMoreSheet());
   updateUploadDom();
   filterVisibleItems();
