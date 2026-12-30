@@ -1359,10 +1359,37 @@ class Handler(BaseHTTPRequestHandler):
         row = self.assert_file(user, file_id)
         self.send_file(row)
 
-    def share_error_response(self, status, message):
+    def share_error_response(self, status, message, hint="请确认链接是否完整，或联系分享者重新获取有效链接。"):
         accept = (self.headers.get("accept") or "").lower()
         if "text/html" in accept:
-            body = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(message)} - {html.escape(SITE_NAME)}</title><style>*{{box-sizing:border-box}}:root{{font-family:Inter,"Noto Sans SC",system-ui,sans-serif;color:#18181b;background:#f7f7f5}}body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px}}main{{width:min(460px,100%);background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:28px;text-align:center;box-shadow:0 18px 48px rgba(24,24,27,.08)}}h1{{margin:0 0 10px;font-size:20px}}p{{margin:0;color:#71717a;font-size:14px;line-height:1.6}}</style></head><body><main><h1>{html.escape(message)}</h1><p>请确认链接是否完整，或联系分享者重新获取有效分享链接。</p></main></body></html>"""
+            body = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{html.escape(message)} - {html.escape(SITE_NAME)}</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    {SHARE_BASE_CSS}
+    .err-body{{display:grid;justify-items:center;text-align:center;gap:12px;padding:10px 4px 6px}}
+    .err-body h1{{margin:0;font-size:19px;font-weight:800}}
+    .err-body p{{margin:0;color:var(--muted);font-size:13px;line-height:1.65;max-width:340px}}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="share-top">
+      <span class="share-brand"><span class="share-mark">{SHARE_SVG_BRAND}</span><span>{html.escape(SITE_NAME)}</span></span>
+      <span class="share-badge">分享提示</span>
+    </div>
+    <div class="err-body">
+      <span class="ico ico-error">{SHARE_SVG_ALERT}</span>
+      <h1>{html.escape(message)}</h1>
+      <p>{html.escape(hint)}</p>
+    </div>
+  </main>
+</body>
+</html>"""
             return self.html(body, status=status)
         raise HttpError(status, message)
 
@@ -1388,6 +1415,9 @@ class Handler(BaseHTTPRequestHandler):
             row = conn.execute("SELECT * FROM files WHERE share_token = ? AND is_public = 1", (token,)).fetchone()
         if not row:
             return self.share_error_response(404, "分享链接不存在或已失效")
+        if not os.path.exists(row["storage_path"]):
+            return self.share_error_response(404, "文件暂不可用", "该分享文件实体不存在或已被移除，请联系分享者。")
+        type_label, icon_kind = describe_file_type(row["name"], row["content_type"])
         download_url = f"/public/{urllib.parse.quote(row['share_token'])}/{urllib.parse.quote(row['name'])}"
         body = f"""<!doctype html>
 <html lang="zh-CN">
@@ -1395,28 +1425,46 @@ class Handler(BaseHTTPRequestHandler):
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{html.escape(row['name'])} - {html.escape(SITE_NAME)}</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
-    :root{{font-family:Inter,"Noto Sans SC",system-ui,sans-serif;color:#18181b;background:#f7f7f5}}
-    body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#f7f7f5}}
-    main{{width:min(560px,100%);background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:28px;box-shadow:0 18px 48px rgba(24,24,27,.08)}}
-    h1{{margin:0 0 8px;font-size:24px;word-break:break-word}}
-    p{{margin:0 0 22px;color:#71717a}}
-    dl{{display:grid;gap:12px;margin:22px 0}}
-    div{{display:flex;justify-content:space-between;gap:16px;border-top:1px solid #f4f4f5;padding-top:12px}}
-    dt{{color:#71717a}} dd{{margin:0;font-weight:700;text-align:right;word-break:break-word}}
-    a{{height:44px;border-radius:8px;background:#2563eb;color:#fff;display:flex;align-items:center;justify-content:center;text-decoration:none;font-weight:800}}
+    {SHARE_BASE_CSS}
+    .file-hero{{display:flex;align-items:flex-start;gap:14px;margin-bottom:20px}}
+    .file-hero-text{{min-width:0;display:grid;gap:5px}}
+    .file-hero-text h1{{margin:0;font-size:19px;font-weight:800;line-height:1.35;overflow-wrap:anywhere}}
+    .file-hero-sub{{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}}
+    .meta-list{{display:grid;gap:0;margin:0 0 22px;border:1px solid var(--border);border-radius:9px;overflow:hidden;background:#f8fafc}}
+    .meta-row{{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:10px 14px;font-size:13px}}
+    .meta-row+.meta-row{{border-top:1px solid var(--border)}}
+    .meta-row dt{{color:var(--muted);flex:none}}
+    .meta-row dd{{margin:0;font-weight:650;text-align:right;overflow-wrap:anywhere;color:var(--text);font-variant-numeric:tabular-nums}}
+    .mime-note{{font-size:11px;color:var(--muted);font-weight:500;margin-left:6px}}
+    .share-download-cta{{height:44px;width:100%;border-radius:9px;background:var(--accent);color:#fff;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;font-size:14px;font-weight:750;transition:background .14s,transform .08s}}
+    .share-download-cta:hover{{background:var(--accent-hover)}}
+    .share-download-cta:active{{transform:translateY(1px)}}
+    .share-download-cta:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
+    .share-download-cta svg{{width:17px;height:17px;flex:none}}
+    @media(max-width:520px){{main{{padding:18px 16px}}.file-hero-text h1{{font-size:17px}}}}
   </style>
 </head>
 <body>
   <main>
-    <h1>{html.escape(row['name'])}</h1>
-    <p>公开分享文件</p>
-    <dl>
-      <div><dt>文件大小</dt><dd>{html.escape(format_size(row['size']))}</dd></div>
-      <div><dt>文件类型</dt><dd>{html.escape(row['content_type'])}</dd></div>
-      <div><dt>更新时间</dt><dd>{html.escape(format_time(row['updated_at']))}</dd></div>
+    <div class="share-top">
+      <span class="share-brand"><span class="share-mark">{SHARE_SVG_BRAND}</span><span>{html.escape(SITE_NAME)}</span></span>
+      <span class="share-badge">文件分享</span>
+    </div>
+    <div class="file-hero">
+      <span class="ico ico-{icon_kind}">{share_icon_svg(icon_kind)}</span>
+      <div class="file-hero-text">
+        <h1>{html.escape(row['name'])}</h1>
+        <div class="file-hero-sub"><span>{html.escape(format_size(row['size']))}</span><span>·</span><span title="{html.escape(row['content_type'])}">{html.escape(type_label)}</span></div>
+      </div>
+    </div>
+    <dl class="meta-list">
+      <div class="meta-row"><dt>文件大小</dt><dd>{html.escape(format_size(row['size']))}</dd></div>
+      <div class="meta-row"><dt>文件类型</dt><dd title="{html.escape(row['content_type'])}">{html.escape(type_label)}<span class="mime-note">({html.escape(row['content_type'])})</span></dd></div>
+      <div class="meta-row"><dt>更新时间</dt><dd>{html.escape(format_time(row['updated_at']))}</dd></div>
     </dl>
-    <a href="{html.escape(download_url)}" download>下载文件</a>
+    <a class="share-download-cta" href="{html.escape(download_url)}" download>{SHARE_SVG_DOWNLOAD}下载文件</a>
   </main>
 </body>
 </html>"""
@@ -1442,56 +1490,92 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             current_id = qs.get("folderId", [root["id"]])[0]
             if not is_folder_descendant(conn, root["user_id"], current_id, root["id"]):
-                raise HttpError(404, "文件夹不存在")
+                return self.share_error_response(404, "文件夹不存在")
             current = root if current_id == root["id"] else conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (current_id, root["user_id"])).fetchone()
             folders = conn.execute("SELECT * FROM folders WHERE user_id = ? AND parent_id = ? AND folder_category = 'drive' ORDER BY sort_order, id", (root["user_id"], current_id)).fetchall()
             files = conn.execute("SELECT * FROM files WHERE user_id = ? AND folder_id = ? AND file_category = 'drive' ORDER BY sort_order, id", (root["user_id"], current_id)).fetchall()
+            crumb_chain = []
+            cursor = current
+            seen = set()
+            while cursor and cursor["id"] not in seen:
+                crumb_chain.append((cursor["id"], cursor["name"]))
+                seen.add(cursor["id"])
+                if cursor["id"] == root["id"]:
+                    break
+                cursor = conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (cursor["parent_id"], root["user_id"])).fetchone()
+            crumb_chain.reverse()
         title = current["name"] if current else root["name"]
+        qtoken = urllib.parse.quote(token)
+        crumbs_html = '<span class="crumb-sep">/</span>'.join(
+            f'<a href="/share/folder/{html.escape(qtoken)}?folderId={html.escape(urllib.parse.quote(cid))}">{html.escape(cname)}</a>'
+            for cid, cname in crumb_chain
+        )
         parent_link = ""
         if current and current["id"] != root["id"]:
             parent_id = current["parent_id"] if is_folder_descendant_db(root["user_id"], current["parent_id"], root["id"]) else root["id"]
-            parent_link = f'<a class="back" href="/share/folder/{html.escape(urllib.parse.quote(token))}?folderId={html.escape(urllib.parse.quote(parent_id))}">返回上级目录</a>'
+            parent_link = f'<a class="back" href="/share/folder/{html.escape(qtoken)}?folderId={html.escape(urllib.parse.quote(parent_id))}">{SHARE_SVG_BACK}<span>返回上级目录</span></a>'
         folder_rows = "".join(
-            f'<li><a href="/share/folder/{html.escape(urllib.parse.quote(token))}?folderId={html.escape(urllib.parse.quote(row["id"]))}"><span>📁</span><b>{html.escape(row["name"])}</b><small>文件夹</small></a></li>'
+            f'<li class="share-folder"><a href="/share/folder/{html.escape(qtoken)}?folderId={html.escape(urllib.parse.quote(row["id"]))}"><span class="ico ico-sm ico-folder">{SHARE_SVG_FOLDER}</span><div class="share-file-info"><b>{html.escape(row["name"])}</b><small>文件夹 · 点击进入</small></div><span class="chev">{SHARE_SVG_CHEVRON}</span></a></li>'
             for row in folders
         )
-        file_rows = "".join(
-            f'<li class="share-file"><span>📄</span><div class="share-file-info"><b>{html.escape(row["name"])}</b><small>{html.escape(format_size(row["size"]))} · {html.escape(row["content_type"])}</small></div><a class="download-button" href="/share/folder/{html.escape(urllib.parse.quote(token))}/file/{html.escape(urllib.parse.quote(row["id"]))}/download" download>⇩ 下载</a></li>'
-            for row in files
-        )
-        empty = "<p class=\"empty-share\">这个文件夹是空的</p>" if not folders and not files else ""
+        file_row_items = []
+        for row in files:
+            t_label, t_kind = describe_file_type(row["name"], row["content_type"])
+            file_row_items.append(
+                f'<li class="share-file"><span class="ico ico-sm ico-{t_kind}">{share_icon_svg(t_kind)}</span><div class="share-file-info"><b title="{html.escape(row["name"])}">{html.escape(row["name"])}</b><small title="{html.escape(row["content_type"])}">{html.escape(format_size(row["size"]))} · {html.escape(t_label)} · {html.escape(row["content_type"])}</small></div><a class="download-button" href="/share/folder/{html.escape(qtoken)}/file/{html.escape(urllib.parse.quote(row["id"]))}/download" download>{SHARE_SVG_DOWNLOAD}<span>下载</span></a></li>'
+            )
+        file_rows = "".join(file_row_items)
+        empty = f'<div class="empty-share"><span class="ico ico-folder">{SHARE_SVG_FOLDER}</span><p>这个文件夹是空的</p></div>' if not folders and not files else ""
         body = f"""<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{html.escape(title)} - {html.escape(SITE_NAME)}</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
-    *{{box-sizing:border-box}}
-    :root{{font-family:Inter,"Noto Sans SC",system-ui,sans-serif;color:#18181b;background:#f7f7f5}}
-    body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#f7f7f5}}
-    main{{width:min(760px,100%);background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:28px;box-shadow:0 18px 48px rgba(24,24,27,.08)}}
-    h1{{margin:0 0 8px;font-size:24px;word-break:break-word}}
-    p{{margin:0 0 18px;color:#71717a}}
-    .back{{display:inline-flex;margin:8px 0 16px;color:#2563eb;text-decoration:none;font-weight:800}}
-    ul{{list-style:none;padding:0;margin:18px 0 0;display:grid;gap:8px}}
-    li>a{{display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;align-items:center;padding:12px;border:1px solid #e4e4e7;border-radius:8px;color:#18181b;text-decoration:none}}
-    li span{{grid-row:span 2;width:34px;height:34px;border-radius:8px;background:#eef2ff;display:grid;place-items:center}}
-    li b{{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-    li small{{color:#71717a}}
-    .share-file{{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px;border:1px solid #e4e4e7;border-radius:8px}}
-    .share-file-info{{min-width:0;display:grid;gap:4px}}
-    .download-button{{min-width:88px;height:38px!important;display:inline-flex!important;justify-content:center;padding:0 13px!important;border:0!important;background:#2563eb;color:#fff!important;font-weight:800;white-space:nowrap}}
-    .download-button:hover{{background:#1d4ed8}}
-    .download-button:active{{transform:translateY(1px);background:#1e40af}}
-    .empty-share{{padding:40px 0;text-align:center}}
-    @media(max-width:560px){{body{{padding:12px}}main{{padding:20px 16px}}.share-file{{grid-template-columns:34px minmax(0,1fr) auto;padding:10px;gap:8px}}.download-button{{min-width:76px;padding:0 10px!important}}}}
+    {SHARE_BASE_CSS}
+    main{{width:min(760px,100%)}}
+    .folder-head{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;flex-wrap:wrap}}
+    .folder-head h1{{margin:0;font-size:20px;font-weight:800;overflow-wrap:anywhere}}
+    .folder-count{{font-size:12px;color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}}
+    .share-crumbs{{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-bottom:12px}}
+    .share-crumbs a{{color:var(--sub);text-decoration:none;font-weight:650;padding:2px 5px;border-radius:5px}}
+    .share-crumbs a:hover{{background:var(--soft);color:var(--text)}}
+    .share-crumbs a:last-child{{color:var(--text);font-weight:750}}
+    .crumb-sep{{color:#94a3b8}}
+    .back{{display:inline-flex;align-items:center;gap:6px;margin:0 0 12px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;color:var(--sub);background:var(--surface);text-decoration:none;font-size:12px;font-weight:700}}
+    .back:hover{{background:var(--soft);color:var(--text)}}
+    .back svg{{width:14px;height:14px}}
+    ul{{list-style:none;padding:0;margin:0;display:grid;gap:8px}}
+    .share-folder>a{{display:grid;grid-template-columns:34px minmax(0,1fr) 20px;gap:10px;align-items:center;padding:11px 12px;border:1px solid var(--border);border-radius:9px;color:var(--text);text-decoration:none;transition:background .12s,border-color .12s}}
+    .share-folder>a:hover{{background:#f8fafc;border-color:#cbd5e1}}
+    .chev{{color:#94a3b8;display:grid;place-items:center}}
+    .chev svg{{width:16px;height:16px}}
+    .share-file{{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:10px;align-items:center;padding:11px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface)}}
+    .share-file-info{{min-width:0;display:grid;gap:3px}}
+    .share-file-info b{{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+    .share-file-info small{{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}}
+    .download-button{{min-width:82px;height:34px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:0 12px;border:0;background:var(--accent);color:#fff;text-decoration:none;font-size:12px;font-weight:750;white-space:nowrap;transition:background .14s,transform .08s}}
+    .download-button:hover{{background:var(--accent-hover)}}
+    .download-button:active{{transform:translateY(1px)}}
+    .download-button svg{{width:14px;height:14px;flex:none}}
+    .empty-share{{padding:34px 12px;display:grid;justify-items:center;gap:10px;color:var(--muted);text-align:center}}
+    .empty-share p{{margin:0;font-size:13px;font-weight:650}}
+    @media(max-width:560px){{body{{padding:12px}}main{{padding:18px 14px}}.share-file{{padding:10px;gap:8px}}.download-button{{min-width:74px;padding:0 10px}}}}
   </style>
 </head>
 <body>
   <main>
-    <h1>{html.escape(title)}</h1>
-    <p>公开分享文件夹</p>
+    <div class="share-top">
+      <span class="share-brand"><span class="share-mark">{SHARE_SVG_BRAND}</span><span>{html.escape(SITE_NAME)}</span></span>
+      <span class="share-badge">文件夹分享</span>
+    </div>
+    <div class="folder-head">
+      <h1>{html.escape(title)}</h1>
+      <span class="folder-count">{len(folders)} 个文件夹 · {len(files)} 个文件</span>
+    </div>
+    <div class="share-crumbs">{crumbs_html}</div>
     {parent_link}
     <ul>{folder_rows}{file_rows}</ul>
     {empty}
@@ -1908,6 +1992,132 @@ def remove_file(path):
     except FileNotFoundError:
         pass
 
+
+
+SHARE_SVG_BRAND = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M4 9.5a2 2 0 0 1 2-2h3.6l1.7 2H18a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8.5z"/>'
+    '<path d="M9 14.5h6"/></svg>'
+)
+SHARE_SVG_DOWNLOAD = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+    '<polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>'
+)
+SHARE_SVG_FOLDER = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>'
+)
+SHARE_SVG_BACK = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>'
+)
+SHARE_SVG_CHEVRON = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="m9 18 6-6-6-6"/></svg>'
+)
+SHARE_SVG_ALERT = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>'
+)
+
+
+def describe_file_type(name, content_type):
+    ext = os.path.splitext(name or "")[1].lower()
+    ct = (content_type or "").split(";", 1)[0].strip().lower()
+    ext_map = {
+        ".txt": ("文本文档", "text"),
+        ".md": ("Markdown 文档", "text"),
+        ".log": ("日志文件", "text"),
+        ".json": ("JSON 数据", "text"),
+        ".csv": ("CSV 表格", "text"),
+        ".xml": ("XML 文档", "text"),
+        ".pdf": ("PDF 文档", "pdf"),
+        ".zip": ("ZIP 压缩包", "archive"),
+        ".rar": ("RAR 压缩包", "archive"),
+        ".7z": ("7Z 压缩包", "archive"),
+        ".tar": ("TAR 归档", "archive"),
+        ".gz": ("GZ 压缩包", "archive"),
+        ".apk": ("Android 安装包", "apk"),
+        ".exe": ("Windows 可执行程序", "exe"),
+        ".msi": ("Windows 安装包", "exe"),
+        ".dmg": ("macOS 映像", "exe"),
+        ".deb": ("Debian 安装包", "exe"),
+        ".iso": ("磁盘映像", "disc"),
+        ".wim": ("Windows 映像", "disc"),
+        ".img": ("磁盘映像", "disc"),
+        ".jpg": ("JPEG 图片", "image"),
+        ".jpeg": ("JPEG 图片", "image"),
+        ".png": ("PNG 图片", "image"),
+        ".webp": ("WEBP 图片", "image"),
+        ".gif": ("GIF 图片", "image"),
+        ".mp4": ("MP4 视频", "video"),
+        ".mkv": ("MKV 视频", "video"),
+        ".mov": ("MOV 视频", "video"),
+        ".webm": ("WebM 视频", "video"),
+        ".mp3": ("MP3 音频", "audio"),
+        ".wav": ("WAV 音频", "audio"),
+        ".flac": ("FLAC 音频", "audio"),
+    }
+    if ext in ext_map:
+        return ext_map[ext]
+    if ct == "text/plain":
+        return ("文本文档", "text")
+    if ct == "application/pdf":
+        return ("PDF 文档", "pdf")
+    if ct == "application/zip":
+        return ("ZIP 压缩包", "archive")
+    if ct.startswith("image/"):
+        return ("图片文件", "image")
+    if ct.startswith("video/"):
+        return ("视频文件", "video")
+    if ct.startswith("audio/"):
+        return ("音频文件", "audio")
+    if ct.startswith("text/"):
+        return ("文本文件", "text")
+    return ("普通文件", "file")
+
+
+def share_icon_svg(kind):
+    paths = {
+        "text": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+        "pdf": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M9 11h3"/>',
+        "archive": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 12h.01"/><path d="M10 16h.01"/><path d="M10 8h.01"/>',
+        "apk": '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+        "exe": '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+        "disc": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>',
+        "image": '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+        "video": '<rect width="18" height="14" x="3" y="5" rx="2"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/>',
+        "audio": '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+        "file": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+    }
+    inner = paths.get(kind, paths["file"])
+    return f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{inner}</svg>'
+
+
+SHARE_BASE_CSS = """
+*{box-sizing:border-box}
+:root{--accent:#2563eb;--accent-hover:#1d4ed8;--accent-soft:#eff6ff;--bg:#f8fafc;--surface:#fff;--soft:#f1f5f9;--text:#18181b;--sub:#475569;--muted:#64748b;--border:#e2e8f0;--danger:#dc2626;--danger-soft:#fef2f2;font-family:Inter,"Noto Sans SC",system-ui,-apple-system,sans-serif;color:var(--text);background:var(--bg)}
+html,body{margin:0;padding:0;background:var(--bg)}
+body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom))}
+main{width:min(540px,100%);background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:24px;box-shadow:0 8px 30px rgba(15,23,42,.06)}
+.share-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:16px;margin-bottom:20px;border-bottom:1px solid #f1f5f9}
+.share-brand{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:15px;color:var(--text);letter-spacing:-.02em}
+.share-mark{width:30px;height:30px;border-radius:8px;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none}
+.share-mark svg{width:18px;height:18px;display:block}
+.share-badge{font-size:11px;font-weight:700;color:var(--accent);background:var(--accent-soft);border:1px solid #bfdbfe;padding:3px 9px;border-radius:99px}
+.ico{width:46px;height:46px;border-radius:11px;display:grid;place-items:center;flex:none}
+.ico svg{width:24px;height:24px;display:block}
+.ico-sm{width:34px;height:34px;border-radius:8px}
+.ico-sm svg{width:18px;height:18px}
+.ico-folder{background:#eff6ff;color:#2563eb}.ico-archive{background:#fffbeb;color:#d97706}.ico-pdf{background:#fef2f2;color:#dc2626}.ico-text{background:#f1f5f9;color:#475569}.ico-apk{background:#ecfdf5;color:#059669}.ico-exe{background:#eef2ff;color:#4f46e5}.ico-disc{background:#f5f3ff;color:#7c3aed}.ico-image{background:#f0f9ff;color:#0284c7}.ico-video{background:#faf5ff;color:#9333ea}.ico-audio{background:#f0fdfa;color:#0d9488}.ico-file{background:#f1f5f9;color:#475569}.ico-error{background:var(--danger-soft);color:var(--danger)}
+"""
 
 def format_size(size):
     size = int(size or 0)
