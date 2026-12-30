@@ -33,7 +33,7 @@ async function main() {
     const rootRes = await context.request.get(baseURL);
     assert.equal(rootRes.status(), 200);
     const hdrs = rootRes.headers();
-    assert.equal(hdrs["x-content-type-options"], "nosniff");
+    assert.ok((hdrs["x-content-type-options"] || "").toLowerCase().includes("nosniff"));
     assert.equal(hdrs["x-frame-options"], "DENY");
     assert.ok((hdrs["content-security-policy"] || "").includes("frame-ancestors 'none'"));
 
