@@ -71,7 +71,7 @@ git rev-parse 'vX.Y.Z^{}'
 - 未做真实 iPhone Safari、Firefox、高并发或长期运行测试；Release 和已知问题均保留该限制
 - Tag 后的生产交接文档只进入 `main`，不得移动 `v1.9.1`
 
-## 升级与维护工具检查补充（v1.10.0 候选起）
+## 升级与维护工具检查补充（v2.0.0 起）
 
 - 生产升级前优先使用 `tools/dxwp_backup.py backup` 创建带 SHA256 清单的 SQLite Online Backup 一致性快照，并在升级后运行 `tools/dxwp_audit.py` 确认 `schema_migrations` 到达最新版本且异常数为 `0`。
 - 禁止为升级或测试自动开启 cron / systemd timer 定时备份。
@@ -82,3 +82,17 @@ git rev-parse 'vX.Y.Z^{}'
 - 当次版本达到 `9` 后，下一次功能升级直接进位主版本并将次版本归零（不发布 `v1.10.0`）。
 - 仅发布正式 annotated tag，不发布 beta/alpha/rc 预发布标签。
 - 主版本进位不改变向后兼容红线：必须继续兼容旧库增量迁移、原文件 ID、`storage_path`、分享 Token、统计/限额与四类历史公开路径。
+
+## v2.0.0 发布记录
+
+- 发布时间：2026-12-31
+- 展示品牌：`dx-wp`（运行层 `torr9522/r2drive` / `r2-drive` / `/opt/r2-drive` / 四类分享路径保持 100% 兼容）
+- Annotated Tag 对象：`ef5990f749ca0a975196b650949665a5fe8ea0e7`
+- 应用 commit / `v2.0.0^{}`：`3b4bc3c94645b191a5249dceae4efd5fd496e2db`
+- Release：`https://github.com/torr9522/r2drive/releases/tag/v2.0.0`（标题 `dx-wp v2.0.0`，Latest）
+- 历史 Tag `v1.9.1`（`8a9ecd1902677e96982c2b56a88d7e45b34d94d7`）保持冻结未动
+- 包含四轮连续研发成果：全源码审计与边界修复、文件/文件夹操作线性 SVG 重构、分享 Token 幂等修复、全站 `dx-wp` 设计系统统一、会话绑定 CSRF + 登录限速 + 分层安全头/CSP、统一同名冲突规则、`schema_migrations` v4、`tools/dxwp_audit.py`、跨进程锁一致的手动备份/恢复 `tools/dxwp_backup.py` 与多服务共存版 `install.sh`
+- 验证状态：独立公网克隆 16/16 单元测试与 0 断链通过、`install.sh` 默认解析 `v2.0.0` 通过、独立 Debian 12 测试机切换至 `v2.0.0` Tag 且全部 8 套 Playwright（Chromium / Firefox 135 / Playwright WebKit 18.4）与 Windows 真实桌面 Google Chrome 159（含 390×844 触摸模拟）0 错误通过、只读巡检 0 异常；真实物理手机浏览器标注 `NOT_TESTED_NO_DEVICE`
+- 生产升级状态：原生产实例升级等待补齐专属生产 SSH 与管理员凭据；新生产实例部署待原生产升级验收通过后推进
+- Tag 后的发布交接文档提交仅进入 `main`，未移动 `v2.0.0` Tag
+

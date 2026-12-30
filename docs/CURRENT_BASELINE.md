@@ -1,25 +1,19 @@
 # 当前交接基线
 
-更新时间：2026-10-30。
+更新时间：2026-12-31。
 
 ## 版本身份
 
 - 仓库：`https://github.com/torr9522/r2drive`
-- 当前正式版本：`v1.9.1`，2026-10-30 发布
-- APPLICATION_BASELINE：`8a9ecd1902677e96982c2b56a88d7e45b34d94d7`
-- `v1.9.1^{}`：`8a9ecd1902677e96982c2b56a88d7e45b34d94d7`
-- GitHub Release：`https://github.com/torr9522/r2drive/releases/tag/v1.9.1`，正式、非 prerelease、Latest
-- 上一正式版本：`v1.9.0`
-- PREVIOUS_APPLICATION_BASELINE：`63e0c7ebaedcab0730e1b7faf53297dbb9dfa4b7`
-- `v1.9.0^{}`：`63e0c7ebaedcab0730e1b7faf53297dbb9dfa4b7`
-- `v1.8.3^{}` 仍为 `a321eb47cf9a5686285d3e78ea4c47c262224073`
-- 已验收的文件管理应用 commit：`e8ada2c99787838ad7d19b443ba3cb53e26d9942`
-- 实机分享/Range 验收测试 commit：`ac37c8a`
-- v1.9.0 发布准备及最终测试 commit：`63e0c7ebaedcab0730e1b7faf53297dbb9dfa4b7`
-- v1.9.1 修复实测 commit：`8792d0577501acc81ba67c2dfc11ff77b792c012`
-- v1.9.1 发布准备及最终测试 commit：`8a9ecd1902677e96982c2b56a88d7e45b34d94d7`
-- Tag 后的知识库提交属于文档基线，不改变应用 Tag 或默认安装内容
-- `v1.9.1` annotated tag 已固定到测试机复验通过的最终发布准备 commit；后续文档提交不得移动该 Tag
+- 当前正式版本：`v2.0.0`（展示品牌 `dx-wp`），2026-12-31 发布
+- APPLICATION_BASELINE：`3b4bc3c94645b191a5249dceae4efd5fd496e2db`
+- `v2.0.0` annotated tag 对象：`ef5990f749ca0a975196b650949665a5fe8ea0e7`
+- `v2.0.0^{}`：`3b4bc3c94645b191a5249dceae4efd5fd496e2db`
+- GitHub Release：`https://github.com/torr9522/r2drive/releases/tag/v2.0.0`（标题 `dx-wp v2.0.0`，正式、非 prerelease、Latest）
+- 上一正式版本：`v1.9.1`（`v1.9.1^{}` = `8a9ecd1902677e96982c2b56a88d7e45b34d94d7`，保持冻结不变）
+- 历史正式版本：`v1.9.0`（`63e0c7ebaedcab0730e1b7faf53297dbb9dfa4b7`）、`v1.8.3`（`a321eb47cf9a5686285d3e78ea4c47c262224073`）
+- 版本进位规则（见 [ADR-0019](decisions/ADR-0019-version-rollover-and-backup-lock.md)）：次版本达到 `9` 后下一次功能升级进位主版本并归零次版本（`v1.9.1 -> v2.0.0`，后续补丁 `v2.0.1`、功能 `v2.1.0`），同时 100% 保持历史数据、API 与分享路径向后兼容
+- Tag 后的知识库交接提交仅进入 `main`，属于文档基线，不改变或移动 `v2.0.0` annotated tag
 
 知识库主体首次归档 commit 为 `d5c2b3e042b3165a5695708b4d5cf4a05abc4daf`。其后的独立 Clone 验收记录也属于知识库提交；未来维护者应以本文件所在的最新 `main` HEAD 作为知识库基线，以 `APPLICATION_BASELINE` 作为当前应用基线。
 
@@ -45,7 +39,7 @@ docs/                      项目知识库
 
 ## 数据结构基线
 
-SQLite 没有独立 schema 版本表。当前结构由 `init_db()` 创建并用 `ensure_column()` 增量补列：`users`、`sessions`、`folders`、`files`。`folders` 和 `files` 均有 `sort_order`，按用户、分类和父目录隔离。旧库初始化保持 v1.8.3 的目录名称顺序和文件更新时间顺序，不改 ID、Token、路径或统计。
+SQLite 自 `v2.0.0` 起引入事务化幂等 `schema_migrations` 表与 `PRAGMA user_version = 4`，由 `init_db()` 自动从历史库（v1.8.3 / v1.9.0 / v1.9.1）平滑升级，保留全部既有 `users`、`sessions`、`folders`、`files` 行、ID、`storage_path`、分享 Token、统计和流量限额。`sessions` 新增 `csrf_token` 列（历史空值会话可无感补发）；`folders` 和 `files` 均有按用户、分类和父目录隔离的 `sort_order`。
 
 ## 当前正式功能
 
@@ -188,3 +182,20 @@ SQLite 没有独立 schema 版本表。当前结构由 `init_db()` 创建并用 
 6. 普通提交不得创建正式 Tag 或部署生产。
 
 `v1.9.1` 已发布并运行于生产。后续优先消除下载统计测试的时序假设；若要拆分 `app.py`，先写 ADR 并保持无构建链和旧 API 兼容。任何后续生产部署仍需重新取得明确授权。
+
+### 正式发布：dx-wp v2.0.0 并发备份一致性加固与 GitHub 归档（2026-12-31）
+
+- 发布分支与冻结基线：从第四轮冻结基线 `freeze/dx-wp-round4-accepted`（`711ac13`）派生 `codex/release-v2.0.0`，完成最终加固与发布准备后冻结至 `freeze/dx-wp-v2.0.0-release-ready`（`3b4bc3c94645b191a5249dceae4efd5fd496e2db`）
+- 最终应用提交：
+  - `a68ab27`：新增跨进程 `fcntl.flock` 写/备协同锁（`<data_dir>/.dxwp-write.lock`；应用写操作持 `LOCK_SH`，`tools/dxwp_backup.py` 仅在 SQLite Online Backup + `storage/` 暂存窗口持 `LOCK_EX`，SHA256 与归档打包在锁外完成），新增 `test_16_backup_concurrency_consistency` 覆盖场景 A–K（静态、并发上传/删除/移动/重命名/目录增删/分享切换/下载统计/排序、中断清理与磁盘不足保护），单元测试提升至 `16/16` 全绿
+  - `3b4bc3c`：暴露 `APP_VERSION = "v2.0.0"` 至 `/api/status`；升级 `install.sh` 支持多服务安全共存（`R2_DRIVE_SKIP_CADDY=1`、非破坏端口检查、`systemctl reload caddy`、运维工具语法校验）；补齐 `CHANGELOG.md` 与 `ADR-0019`
+- GitHub 正式发布与独立复验：
+  - `main` 已 fast-forward 至 `3b4bc3c94645b191a5249dceae4efd5fd496e2db`，创建并推送 annotated tag `v2.0.0`（`ef5990f749ca0a975196b650949665a5fe8ea0e7`）与 GitHub Latest Release `dx-wp v2.0.0`（保留 `v1.9.1` 历史 Tag 不动）
+  - 独立全新空白目录 `git clone https://github.com/torr9522/r2drive.git` 复验通过：全新 `.venv` 下 `py_compile`、`16/16` 单元测试与全仓 Markdown 内链检查（`0` 断链）全绿
+  - 实时 `https://raw.githubusercontent.com/torr9522/r2drive/main/install.sh` SHA256 与 `3b4bc3c` 一致，dry-run 默认版本明确解析为 `v2.0.0`
+  - 独立 Debian 12 测试机已切换至官方 GitHub Tag `v2.0.0`（`git describe --tags --exact-match` = `v2.0.0`），`/api/status` 返回 `{"initialized": true, "siteName": "dx-wp", "version": "v2.0.0"}`，全部 8 套 Playwright 套件（Chromium / Firefox 135 / Playwright WebKit 18.4）+ Windows 真实桌面 Google Chrome 159（含 390×844 移动触摸模拟）全绿，`tools/dxwp_audit.py` 报告 `0` 异常
+- 生产交接状态（如实记录）：
+  - 原生产实例（`v1.9.1`）尚未执行原地升级，等待补齐对应生产服务器 SSH 凭据与站点管理员凭据后再执行备份、副本预演升级与原地升级验收
+  - 新生产实例部署遵循依赖门禁暂停，待原生产实例升级并全部验收通过后再独立安装
+  - 真实物理 iPhone / Android 手机未接通，保持标注 `NOT_TESTED_NO_DEVICE`
+

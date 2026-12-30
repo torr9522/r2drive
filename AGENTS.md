@@ -4,14 +4,13 @@
 
 ## 当前基线
 
-- 项目：R2 Drive Personal Edition
+- 项目：`dx-wp`（原名 R2 Drive Personal Edition）
 - GitHub：`torr9522/r2drive`
-- 当前应用正式版本：`v1.9.1`
-- 正式 Tag：`v1.9.1`（annotated tag）
-- 应用正式 commit：以 `v1.9.1^{}` 为唯一事实来源
-- `main` 允许包含正式 Tag 之后的文档提交；安装脚本按正式 Tag 安装
-- `v1.9.1` 包含 v1.9.0 文件管理能力，并修复目录空状态、移动分享入口和文件夹分享下载入口
-- 当前二次开发候选分支：`codex/dx-wp-hardening-and-acceptance`（冻结分支 `freeze/dx-wp-round4-accepted`，尚未推送远程或发布新 Tag），展示品牌严格小写 `dx-wp`，遵循 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)，已完成 CSRF/登录限速/分层安全头、统一同名冲突、`schema_migrations` v4、`tools/dxwp_audit.py` 与 `tools/dxwp_backup.py`；运行层（`torr9522/r2drive`、`r2-drive`、`/opt/r2-drive`、`R2_DRIVE_*`、SQLite 与四类分享路径）保持 100% 兼容
+- 当前应用正式版本：`v2.0.0`（2026-12-31 发布，GitHub Latest Release：`dx-wp v2.0.0`）
+- 正式 Tag：`v2.0.0`（annotated tag，`v2.0.0^{}` = `3b4bc3c94645b191a5249dceae4efd5fd496e2db`，唯一事实来源）
+- 历史正式 Tag：`v1.9.1`（`8a9ecd1902677e96982c2b56a88d7e45b34d94d7`，保持冻结不变）
+- `main` 允许包含正式 Tag 之后的纯文档交接提交；安装脚本默认按远程最新 `vX.Y.Z` annotated tag（当前为 `v2.0.0`）安装
+- `v2.0.0` 统一展示品牌为严格小写 `dx-wp`，遵循 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)，包含全站线性 SVG 设计系统、会话绑定 CSRF、登录失败限速、分层安全响应头/CSP、统一同名冲突规则、`schema_migrations` v4、13 项只读巡检 `tools/dxwp_audit.py`、带跨进程写锁保护的手动全量备份/恢复 `tools/dxwp_backup.py` 与多服务共存版 `install.sh`；运行层（`torr9522/r2drive`、`r2-drive`、`/opt/r2-drive`、`R2_DRIVE_*`、SQLite 与四类分享路径）保持 100% 兼容
 
 ## 开始工作前
 

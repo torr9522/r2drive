@@ -116,3 +116,12 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
 - `142612a`、`b0bc49e`、`34a6c8d`（测试与真机 Chrome 体验打磨）：为既有 Playwright 套件补齐 CSRF 转发、新增 `tests/round4_hardening_acceptance.mjs`，并通过真实 Windows 桌面 Google Chrome 159（桌面 + 移动触摸模拟）实测捕获并修复两项细节（登录失败保留已输入用户名、修复移动端图床卡片按钮 `inline-flex` 居中对齐）。
 
 最终 15/15 单元测试、全部 8 套 Playwright 跨浏览器套件（Chromium / Firefox 135 / Playwright WebKit 18.4）与 Windows 桌面真实 Google Chrome 159 均 0 页面错误通过；独立测试机巡检 0 异常。本地冻结至 `freeze/dx-wp-round4-accepted` 并生成双端校验离机 Git Bundle；未推送 GitHub、未触碰生产服务器。
+
+## dx-wp v2.0.0 并发备份一致性加固与正式发布（2026-12-31）
+
+在第四轮冻结基线 `freeze/dx-wp-round4-accepted`（`711ac13`）基础上，完成发布前最后两项工程收尾并正式发布 `dx-wp v2.0.0`：
+
+- `a68ab27`（跨进程并发备份一致性保护）：在 `app.py` 全部写操作及 `record_download()` 引入共享文件锁（`LOCK_SH`），在 `tools/dxwp_backup.py` 的 SQLite Online Backup + `storage/` 暂存窗口引入独占文件锁（`LOCK_EX`），避免并发写入导致数据库与磁盘文件时间点漂移；新增 `test_16_backup_concurrency_consistency` 覆盖场景 A–K（含异常中断清理与空间不足保护），`tests/test_app.py` 达 16/16 全绿。
+- `3b4bc3c`（v2.0.0 发布元数据、多服务共存安装脚本与版本规范）：在 `/api/status` 暴露 `version: "v2.0.0"`，升级 `install.sh` 以安全共存于已有面板/代理主机（支持 `R2_DRIVE_SKIP_CADDY=1` 与平滑 reload），新增 `CHANGELOG.md` 与 `ADR-0019` 固化次版本满 `9` 进位主版本的项目规范。
+- 正式归档与发布验证：将四轮共 27 个提交 fast-forward 合并至 GitHub `main`，创建并推送 annotated tag `v2.0.0`（`ef5990f749ca0a975196b650949665a5fe8ea0e7` -> `3b4bc3c94645b191a5249dceae4efd5fd496e2db`）及 GitHub Latest Release `dx-wp v2.0.0`。随后通过独立空白目录公网克隆复验 16/16 单元测试与 0 断链、验证 `raw.githubusercontent.com/.../install.sh` 默认解析 `v2.0.0`，并将独立 Debian 12 测试机切换至官方 `v2.0.0` Tag 且只读巡检 0 异常。原生产服务器升级与新生产部署因缺少原生产专属 SSH/管理员凭据而按安全边界暂缓，待补齐授权凭据后继续。
+

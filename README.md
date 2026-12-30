@@ -2,7 +2,7 @@
 
 `dx-wp`（原名 R2 Drive Personal Edition，GitHub 仓库与运行层保持 `torr9522/r2drive` / `r2-drive` 兼容）是面向单一所有者的小型自托管网盘和图床。它使用原生浏览器前端、统一内联线性 SVG 设计系统、Python HTTP 服务、SQLite 元数据和本地文件系统，不依赖前端构建链或外部 CDN。
 
-当前发布候选版本为 **v2.0.0**（基于 `v1.9.1` 四轮持续研发并按项目版本进位规则升级，完整兼容旧数据库与历史分享链接）。正式安装脚本默认选择远程最新的 `vX.Y.Z` annotated tag，不直接部署 `main`。
+当前正式版本为 **v2.0.0**（基于 `v1.9.1` 四轮持续研发并按项目版本进位规则升级，完整兼容旧数据库与历史分享链接）。正式安装脚本默认选择远程最新的 `vX.Y.Z` annotated tag，不直接部署 `main`。
 
 ## 能力
 
@@ -41,7 +41,7 @@ python app.py
 在域名已指向 Debian 11+ 服务器且 80/443 端口开放后，以 root 执行：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/install.sh) v1.9.1
+bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/install.sh) v2.0.0
 ```
 
 不传版本时安装脚本选择远程最新正式 annotated tag。共享 Caddy 或已有站点的服务器必须先阅读[部署指南](docs/DEPLOYMENT.md)，不要盲目执行脚本。
