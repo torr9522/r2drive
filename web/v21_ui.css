@@ -103,7 +103,7 @@ button.mobile-create-user{display:none}
 .key-mini-btn svg{width:13px;height:13px;flex:none}
 .key-legacy-tag{font-size:11px;color:#64748b;background:#f1f5f9;padding:2px 7px;border-radius:5px}
 .key-warn-tag{font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:2px 7px;border-radius:5px}
-.user-cell-name{max-width:340px}
+.user-cell-name{max-width:460px}
 @media(max-width:920px){
   .user-key-code{max-width:100%;word-break:break-all;white-space:normal}
 }
@@ -114,3 +114,10 @@ button.mobile-create-user{display:none}
 [data-refresh-btn="1"].is-refreshing svg{animation:dxwp-spin .75s linear infinite}
 [data-refresh-btn="1"]:disabled{opacity:.65;cursor:wait}
 .task-user-pill{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:11px;font-weight:700;flex:none}
+
+/* v2.1.0-rc.3 visual polish: single-line key strip on desktop, readable mobile crumbs & banner actions */
+@media(max-width:920px){
+  .manage-banner-actions{display:flex;flex-wrap:wrap;gap:6px;width:100%}
+  .manage-banner-actions button{height:auto;min-height:34px;padding:6px 10px;white-space:nowrap;flex:1 1 auto;justify-content:center}
+  .drive-toolbar .crumbs,.image-toolbar .crumbs{flex-wrap:wrap;overflow-x:visible;row-gap:4px}
+}
