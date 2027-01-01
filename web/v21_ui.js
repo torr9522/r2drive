@@ -91,7 +91,7 @@
   window.sendUploadXhr = function sendUploadXhr(t, conflictPolicy) {
     return new Promise((resolve, reject) => {
       const form = new FormData();
-      form.append("folderId", t.folderId);
+      form.append("folderId", t.targetFolderId || t.folderId || "root");
       form.append("conflictPolicy", conflictPolicy || "cancel");
       form.append("file", t.file, t.name);
       const xhr = new XMLHttpRequest();
@@ -720,6 +720,7 @@
         name: file.name,
         size: file.size,
         folderId: targetFolderId,
+        targetFolderId,
         targetUserId,
         kind: kind || "drive",
         status: "queued",
@@ -735,11 +736,11 @@
         speedBps: 0,
         etaSec: 0,
       };
-      S.uploads.unshift(t);
+      S.uploads.push(t);
       S.uploadQueue.push(t);
     });
     updateUploadDom();
-    drainUploadQueue();
+    processNext();
   };
 
   window.pauseUploadTask = function pauseUploadTask(taskId) {
@@ -760,7 +761,7 @@
     t.message = "";
     S.uploadQueue.push(t);
     updateUploadDom();
-    drainUploadQueue();
+    processNext();
   };
 
   window.cancelUploadTask = async function cancelUploadTask(taskId) {
@@ -810,15 +811,15 @@
         });
       } catch (err) {
         if (err.status === 409) {
-          const decision = await askUploadConflict(t.name);
-          if (decision.applyAll && t.batch) t.batch.policy = decision.action;
-          if (decision.action === "cancel") {
+          const decision = await askUploadConflict(t.name, t.kind);
+          if (decision.applyBatch && t.batch) t.batch.policy = decision.choice;
+          if (decision.choice === "cancel") {
             t.status = "cancelled";
             t.message = "同名已取消";
             updateUploadDom();
             return;
           }
-          if (decision.action === "skip") {
+          if (decision.choice === "skip") {
             t.status = "skipped";
             t.message = "同名已跳过";
             updateUploadDom();
@@ -1027,6 +1028,7 @@
       name: file.name,
       size: file.size,
       folderId: saved.folderId,
+      targetFolderId: saved.folderId,
       targetUserId: saved.targetUserId || null,
       kind: "drive",
       status: "queued",
@@ -1046,7 +1048,7 @@
     S.uploadQueue.push(t);
     renderResumeBanners();
     updateUploadDom();
-    drainUploadQueue();
+    processNext();
   };
 
   window.discardSavedResume = async function discardSavedResume(uploadId) {
@@ -1056,6 +1058,17 @@
     removeResumableEntry(uploadId);
     renderResumeBanners();
     toast("已取消未完成上传并释放预留空间");
+  };
+
+  // Guard refreshUploadedTarget against cross-user switches & refresh quota bar
+  const _origRefreshUploadedTarget = window.refreshUploadedTarget;
+  window.refreshUploadedTarget = async function refreshUploadedTarget(t) {
+    const curTarget = S.managingUser && S.role === "admin" ? S.managingUser.id : null;
+    if ((t.targetUserId || null) !== curTarget) return;
+    await _origRefreshUploadedTarget(t);
+    const aside = document.querySelector("aside");
+    const oldQ = aside?.querySelector(".quota-box");
+    if (oldQ) oldQ.outerHTML = quotaWidgetHtml();
   };
 
   // Start application after all v2.1 overrides are registered!
