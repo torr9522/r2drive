@@ -57,3 +57,13 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/instal
 - [变更日志](CHANGELOG.md)、[开发历史](docs/DEVELOPMENT_HISTORY.md)与[技术决策](docs/TECHNICAL_DECISIONS.md)
 
 开始修改前请阅读 [AGENTS.md](AGENTS.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。兼容路径、数据库 ID、分享 Token 和上传队列行为均属于稳定契约。
+
+## v2.1.0-rc.1 本地候选版本增强（待发布）
+
+> 注：当前远程仓库正式发布版本仍为 **v2.0.0**；以下能力已在本地开发分支 `codex/dx-wp-v2.1.0-multiuser-ai` 完成开发、实测与独立测试机验收，暂未推送 GitHub 或发布正式 Tag。
+
+- **轻量双角色多用户**：仅保留 `admin` 与 `user` 两种身份，不开放公众注册；管理员可创建、编辑、禁用/启用、重置密钥、设置配额与有效期、删除普通用户，并通过显式 `X-Target-User` 跨用户视角管理任意用户的网盘与图床（不冒充会话、横幅强提示）。
+- **256 位随机密钥认证与 AI 自动化**：普通用户支持「密钥登录」网页标签页与 `/api/v1/*` Bearer Token 接口（OpenAPI 3.1 规范见 [docs/openapi.yaml](docs/openapi.yaml)）；数据库仅存 SHA-256 哈希，完整密钥仅创建/重置时展示一次；提供「复制 AI 使用说明」一键模板（不含完整密钥）。
+- **零依赖官方 CLI**：[client/dxwp.py](client/dxwp.py)（同时托管于 `/assets/dxwp.py`）仅使用 Python 3.9+ 标准库，支持 `whoami` / `status` / `ls` / `mkdir` / `upload` / `resume` / `download` / `verify` / `rm`、`--json` 输出与自动分片断点续传。
+- **默认私密与历史兼容**：新建网盘文件与文件夹默认私密（仅显式分享后生成公开链接），图床保持默认公开；`v2.0.0` 升级前已存在的公开文件与目录保持原链接可用，同时旧公开目录内的私密文件不会泄露给匿名访客。
+- **单文件断点续传与低资源保护**：遵循 `tus 1.0` 偏移量语义的 `/api/drive/uploads*` 与 `/api/v1/uploads*` 分片上传（1× 磁盘占用、流式 SHA-256、原子落盘）、用户空间配额 + 全局磁盘安全预留（`max(512 MiB, 5%)`）、有界线程 HTTP 服务（`BoundedThreadingHTTPServer`），以及同文件系统硬链接流式低内存手动备份（1 GiB 备份持锁约 `9.2 ms`，仍严格手动，不启用任何定时任务）。

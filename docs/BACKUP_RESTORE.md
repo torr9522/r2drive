@@ -43,3 +43,12 @@ R2_DRIVE_DATA=/tmp/dxwp-restored-data R2_DRIVE_HOST=127.0.0.1 R2_DRIVE_PORT=1809
 ## 三、源码 Git Bundle 与业务备份分离
 
 源码开发冻结使用的 Git Bundle（如 `dx-wp-round4-accepted-*.bundle`）与上述业务数据备份属于两套独立体系，均不得提交至 GitHub 仓库，且建议同时保留本机与离机副本并比对 SHA256。
+
+## v2.1.0-rc.1 低资源硬链接流式备份
+
+为避免在低内存（1 GiB RAM）或小磁盘 VPS 上手动备份造成 I/O 尖峰与 2× 空间放大，`tools/dxwp_backup.py` 在 v2.1 中新增以下保护：
+
+- **同文件系统硬链接快照**：在持有 `LOCK_EX` 期间，优先对 `storage/` 与 `uploads/` 建立硬链接快照（仅元数据操作，不复制大文件实体），`sqlite3.backup()` 完成后立即释放写锁，随后在无锁状态下流式打包（`os.nice(10)` 降权）。1 GiB 不可压缩数据实测 `LOCK_EX` 持锁仅 **`9.2 ms`**，总耗时 **`5.4 s`**，临时空间放大由 `~2.25×` 降至 `~1.0–1.2×`。
+- **压缩等级可控**：支持 `--compression none|fast|default`（大体积/不可压缩媒体与归档推荐使用 `--compression none` 或 `fast`）。
+- **路径与并发安全**：自动拒绝把备份输出路径放在 `--data-dir` 内部（防递归打包），并通过独立 `.dxwp-backup.lock` 防止同时启动两个手动备份任务。
+- **严格手动触发**：仍不启用任何 cron、systemd timer 或后台自动备份任务。

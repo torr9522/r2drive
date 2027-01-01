@@ -114,3 +114,19 @@
   - `POST /api/drive/folders`、`POST /api/image-host/folders`：同父目录同名返回 `409`。
   - `PATCH /api/drive/folders/<id>`、`PATCH /api/image-host/folders/<id>`、`PATCH /api/drive/files/<id>`：改名为同目录其他项返回 `409`；改回自身原名保持 `200` 幂等。
   - `POST /api/upload`、`POST /api/image-host/upload`：支持可选 multipart 字段 `conflictPolicy`（`cancel` 返回 `409`、`skip` 返回 `200 {skipped:true}`、`rename`/`auto_rename` 自动生成 `name (1).ext`；未传时默认 `auto_rename` 避免破坏直接 API 调用，前端 UI 首次传 `cancel` 以触发冲突选择弹窗）。
+
+## v2.1.0-rc.1 新增接口与 `/api/v1/*`
+
+完整的机器可读 OpenAPI 3.1 规范见 [docs/openapi.yaml](openapi.yaml)。
+
+### 网页会话与管理扩展接口
+- `POST /api/login/key`：普通用户访问密钥登录（支持速率限制、仅允许未禁用且未过期的普通用户）。
+- `GET /api/me`：返回当前登录用户 `id`、`username`、`role`、`csrfToken`、`quotaBytes`、`usedBytes`、`reservedBytes`、`expiresAt`。
+- `GET/POST /api/admin/users`、`PATCH/DELETE /api/admin/users/<id>`、`POST /api/admin/users/<id>/reset-key`、`GET /api/admin/users/<id>/delete-preview`、`GET /api/admin/users/<id>/ai-prompt`：仅管理员可用。
+- `X-Target-User: <user_id>` 请求头（及下载接口 `?userId=<user_id>`）：仅管理员有效，用于对指定用户的 `/api/stats`、`/api/drive/*`、`/api/image-host/*`、`/api/upload`、`/api/items/*` 执行跨用户管理。
+- `POST /api/drive/uploads`、`GET/HEAD/PATCH/DELETE /api/drive/uploads/<id>`、`POST /api/drive/uploads/<id>/complete`：浏览器与会话端单文件顺序偏移量断点续传。
+
+### 版本化 AI 自动化接口（Bearer Token）
+- 认证方式：`Authorization: Bearer <DXWP_API_KEY>`（无 Cookie、无 CSRF 依赖）。
+- 端点：`GET /api/v1/whoami`、`GET /api/v1/status`、`GET/POST /api/v1/folders`、`POST /api/v1/folders/ensure-path`、`GET /api/v1/files`、`POST /api/v1/files/upload`、`GET/DELETE /api/v1/files/<id>`、`GET /api/v1/files/<id>/download`、`POST /api/v1/uploads`、`GET/HEAD/PATCH/DELETE /api/v1/uploads/<id>`、`POST /api/v1/uploads/<id>/complete`。
+- 官方 CLI 静态分发：`GET /assets/dxwp.py`（零第三方依赖，Python 3.9+）。

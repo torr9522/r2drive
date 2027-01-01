@@ -25,3 +25,10 @@
 | [0019](decisions/ADR-0019-version-rollover-and-backup-lock.md) | 自定义版本进位规则、跨进程备份一致性锁与共存安装保护 |
 
 新决定应创建下一个编号 ADR，说明问题、证据、方案、取舍和兼容影响；不要事后重写已接受 ADR 来掩盖变化，应新增 superseding ADR。
+
+### v2.1.0-rc.1 架构决策记录（ADR）
+
+- [ADR-0020：轻量双角色多用户、256 位密钥认证、跨用户管理与默认私密规则](decisions/ADR-0020-multiuser-key-auth-and-privacy.md)
+- [ADR-0021：单文件偏移量断点续传、配额与低资源备份优化](decisions/ADR-0021-resumable-chunked-upload-and-low-resource.md)
+- [ADR-0022：版本化 `/api/v1/*` Bearer REST API 与零依赖官方 CLI `client/dxwp.py`](decisions/ADR-0022-versioned-api-v1-and-dxwp-cli.md)
+- 成熟产品与协议调研记录：[docs/RESEARCH_V2_1.md](RESEARCH_V2_1.md)

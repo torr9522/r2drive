@@ -60,3 +60,18 @@
 - **历史事实**：由 Git commit、Tag、历史文件或可访问 Release 元数据确认。
 - **验收记录**：由 2026-10-30 审计和部署过程实际输出确认，已去除凭据和真实数据。
 - **未恢复**：仓库或 GitHub 不再提供原始资料；文档会明确标注，不用推测补齐。
+
+### v2.1.0-rc.1 新增代码与文档目录
+
+```text
+dxwp/                      核心业务与基础设施包（config/db/errors/security/server/utils/auth/storage/admin_api/api_v1）
+web/v21_ui.css             v2.1 多用户与分片上传样式扩展（延续 DESIGN_SYSTEM.md）
+web/v21_ui.js              v2.1 密钥登录、用户管理、跨用户视角、AI 说明与分片上传引擎
+client/dxwp.py             官方零依赖 Python 3.9+ CLI（同步托管于 /assets/dxwp.py）
+docs/openapi.yaml          /api/v1/* OpenAPI 3.1 接口规范
+docs/RESEARCH_V2_1.md      v2.1 成熟方案调研记录（多用户、tus 1.0、低内存流式传输与备份）
+docs/decisions/ADR-0020-multiuser-key-auth-and-privacy.md
+docs/decisions/ADR-0021-resumable-chunked-upload-and-low-resource.md
+docs/decisions/ADR-0022-versioned-api-v1-and-dxwp-cli.md
+tests/test_v21_multiuser_ai.py v2.1 多用户隔离、默认私密、断点续传、配额、磁盘预留与 CLI 回归
+```

@@ -125,3 +125,17 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
 - `3b4bc3c`（v2.0.0 发布元数据、多服务共存安装脚本与版本规范）：在 `/api/status` 暴露 `version: "v2.0.0"`，升级 `install.sh` 以安全共存于已有面板/代理主机（支持 `R2_DRIVE_SKIP_CADDY=1` 与平滑 reload），新增 `CHANGELOG.md` 与 `ADR-0019` 固化次版本满 `9` 进位主版本的项目规范。
 - 正式归档与发布验证：将四轮共 27 个提交 fast-forward 合并至 GitHub `main`，创建并推送 annotated tag `v2.0.0`（`ef5990f749ca0a975196b650949665a5fe8ea0e7` -> `3b4bc3c94645b191a5249dceae4efd5fd496e2db`）及 GitHub Latest Release `dx-wp v2.0.0`。随后通过独立空白目录公网克隆复验 16/16 单元测试与 0 断链、验证 `raw.githubusercontent.com/.../install.sh` 默认解析 `v2.0.0`，并将独立 Debian 12 测试机切换至官方 `v2.0.0` Tag 且只读巡检 0 异常。原生产服务器升级与新生产部署因缺少原生产专属 SSH/管理员凭据而按安全边界暂缓，待补齐授权凭据后继续。
 
+
+## 第五轮：v2.1.0-rc.1 多用户、密钥认证、AI 文件中转与低资源加固（2027-01-01）
+
+- **改造前冻结**：建立 `freeze/dx-wp-v2.0.0-before-multiuser` 与双端 SHA-256 校验离机 Git Bundle，并对独立测试机完成升级前冷/低资源备份。
+- **成熟方案调研**：实际调研 File Browser、Cloudreve、SFTPGo、Nextcloud、tus 1.0、`tusd`、`tus-js-client`、rclone、Python 有界 HTTP 服务及 Linux 硬链接流式备份方案，沉淀 [docs/RESEARCH_V2_1.md](RESEARCH_V2_1.md) 与 `ADR-0020`、`ADR-0021`、`ADR-0022`。
+- **核心研发**：
+  1. 拆分 `dxwp/` 核心包与 `BoundedThreadingHTTPServer`，保持 `app.py` 兼容入口与零新增服务端依赖。
+  2. 完成 Schema v5 非破坏升级、双角色多用户、256 位随机密钥哈希认证、跨用户 `X-Target-User` 管理与新建网盘默认私密规则。
+  3. 实现单文件顺序偏移量断点续传、用户配额 + 全局磁盘安全预留、`/api/v1/*` + OpenAPI 3.1 与零依赖官方 CLI `client/dxwp.py`（托管于 `/assets/dxwp.py`）。
+  4. 新增 `web/v21_ui.css` 与 `web/v21_ui.js` 全套前端交互，并升级 `tools/dxwp_backup.py`（同文件系统硬链接流式快照）、`tools/dxwp_audit.py`、`deploy/r2-drive.service` 与 `install.sh`。
+- **实测与缺陷闭环**：
+  - 完成 1 GiB 不可压缩文件低内存压测（峰值 RSS `38.25 MB`、Swap `0 MB`、磁盘放大 `1.001×`、1 GiB 备份持锁 `9.2 ms`）。
+  - 通过可见 Windows Google Chrome 实机操作与人工截图复审，自主发现并修复了 6 处真实界面/交互缺陷（浏览器上传队列调用名、跨用户横幅盾牌 SVG 尺寸、用户管理表格图标与列宽、移动端日期截断与快捷新建按钮、侧边栏空间同步、网盘/图床切换保留当前目录与任务条嵌套 `<span>`）。
+  - 完成真实跨服务器 AI 源码包中转（三端 SHA-256 一致 + Windows 解压验证）、20/20 单元回归、5/5 既有 Playwright 回归（含 Firefox/WebKit）与测试机只读巡检 `0` 异常。

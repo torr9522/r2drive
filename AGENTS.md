@@ -98,3 +98,19 @@ python3 -m venv .venv
 - `v1.8.3` 不认识 `sort_order` 但会忽略额外列；正式升级仍须先备份数据库和 `storage/`，且不得用回滚代码删除新列。
 
 完整流程见 `docs/RELEASE_PROCESS.md`。
+
+## v2.1.0-rc.1 本地候选基线与新增契约
+
+- 当前远程正式基线保持 `v2.0.0`（`v2.0.0^{}` = `3b4bc3c94645b191a5249dceae4efd5fd496e2db`）不变。
+- 本地已验收候选分支为 `codex/dx-wp-v2.1.0-multiuser-ai`（冻结分支 `freeze/dx-wp-v2.1.0-local-accepted`，未推送、未打 `v2.1.0` 正式 Tag），数据库结构升级至 `schema_migrations` v5。
+- 模块化目录：`dxwp/`（`config.py`、`db.py`、`errors.py`、`security.py`、`server.py`、`utils.py`、`auth.py`、`storage.py`、`admin_api.py`、`api_v1.py`）、`web/`（`v21_ui.css`、`v21_ui.js`）、`client/dxwp.py`、`docs/openapi.yaml`；`app.py` 保持兼容启动入口，服务器仍仅依赖 `python-multipart`。
+
+### v2.1 新增不可破坏的契约
+
+- 仅允许 `admin` 与 `user` 两种角色；严禁开放匿名自助注册。
+- API 密钥使用 `dxwp_sk_` + 256 位随机熵，数据库仅保存 SHA-256 哈希与前缀；任何日志、API 列表与「AI 使用说明」模板均不得回显完整密钥。
+- 管理员跨用户操作必须显式通过 `X-Target-User` 请求头（或下载路由 `userId` 参数），严禁切换或覆盖管理员自身 Cookie 会话。
+- 新建网盘文件与目录必须默认 `is_public=0`；图床保持 `is_public=1`；历史公开目录仅向匿名访客展示活跃归属者且 `is_public=1` 的子项。
+- 禁用、过期或删除用户必须立即吊销会话、API 密钥与所有历史公开分享链接。
+- 分片上传仅允许单 `.part` 顺序偏移量写入（1× 磁盘占用），受用户配额和全局磁盘安全预留双重约束。
+- 备份工具 `tools/dxwp_backup.py` 保持严格手动触发，禁止安装 cron 或 systemd timer。

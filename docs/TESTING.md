@@ -94,3 +94,27 @@ node tests/dx_wp_design_acceptance.mjs
 - **第四轮专项浏览器脚本**：`tests/round4_hardening_acceptance.mjs` 验证浏览器端 CSRF 403 拦截、响应头、重复创建/重命名弹窗保留输入、上传冲突弹窗「跳过 / 自动重命名 / 批量同选」并自带清理。
 - **Google Chrome 与跨浏览器矩阵**：已完成 Windows 桌面真实 Google Chrome 159（桌面 + 移动触摸模拟 390×844）、Playwright Chromium、Firefox 135 与 Playwright WebKit 18.4 全量回归（全部 0 页面错误）；真实 iPhone / Android 手机硬件尚未测试并明确区分标注。
 - **备份并发一致性（`test_16_backup_concurrency_consistency`）**：使用 `DXWP_BACKUP_HOOK_AFTER_DB_MS` 同步窗口验证 Scenarios A–K（备份期间并发上传、删除、移动、重命名、目录增删、分享切换、下载统计、排序、模拟异常中断与空间不足），每份成功备份均完成空白独立恢复、`tools/dxwp_audit.py` 0 异常与独立启服登录校验；总计 **16/16** 单元测试。
+
+## v2.1.0-rc.1 完整验收与低内存性能基准
+
+### 自动化与实机回归汇总
+- **Python 隔离单元/集成回归**：`python -m unittest discover -s tests -v` — **20/20 PASS**（含 `tests/test_app.py` 16 项历史基线 + `tests/test_v21_multiuser_ai.py` 4 大综合场景：多用户隔离/密钥登录/跨用户/禁用过期删除、默认私密与旧公开目录保护、分片断点续传/重启恢复/配额/CLI、全局磁盘预留与 v2.0.0→v2.1.0 非破坏升级迁移）。
+- **既有 Playwright 回归套件（对独立测试机）**：**5/5 PASS**（`browser_acceptance.mjs`、`file_management_acceptance.mjs`、`ui_regression_acceptance.mjs`、`dx_wp_design_acceptance.mjs` 含 Firefox/WebKit 跨浏览器验收、`round4_hardening_acceptance.mjs`，全部 `pageErrors = 0`）。
+- **可见桌面与移动触控真实 Google Chrome 验收（Chrome 159）**：**25/25 场景 PASS**，`pageErrors = 0`，覆盖桌面 `1366×768`、`1440×900`、`1920×1080` 与移动触控 `375×812`、`390×844`、`430×932`（管理员与普通用户全部无横向溢出），并完成全部 6 张关键界面截图人工视觉审查（修复跨用户横幅盾牌 SVG 尺寸、用户表格操作列 SVG 与宽度、移动端最近使用日期截断、移动端快捷新建用户按钮及侧边栏空间同步后复拍确认）。
+- **真实跨服务器 AI 文件中转闭环**：开发机通过普通用户密钥下载在线 `/assets/dxwp.py` CLI，分片 HTTPS 上传真实源码与 Git Bundle 归档（`656,848 B`）至独立测试机，管理员通过 Chrome 进入该用户空间下载并解压校验，**三端 SHA-256 100% 一致**。
+- **物理手机真机**：当前环境无物理 iPhone / Android 真机设备，按规范诚实标记为 `NOT_TESTED_NO_DEVICE`。
+
+### 1 GiB 不可压缩文件低内存基准（`v2.0.0` vs `v2.1.0-rc.1`）
+
+| 指标 | `v2.0.0` | `v2.1.0-rc.1` |
+|---|---:|---:|
+| 空闲常驻内存（RSS） | `28.40 MB` | `28.05 MB` |
+| 1 GiB 上传 + 并发双用户上传 + 1 GiB 下载峰值 RSS | N/A（无分片续传） | `38.25 MB` |
+| 传输后常驻内存 / Swap 增量 | — | `38.51 MB` / `0.0 MB` |
+| 峰值线程数（上限 16） | `1`（空闲） | `5` |
+| `/api/status` 空闲均值响应 | `1.61 ms` | `1.39 ms` |
+| 1 GiB 并发上传期间列表浏览延迟（均值 / 峰值） | — | `4.11 ms` / `40.1 ms` |
+| 1 GiB 上传（含 30% & 70% 两次中断续传 + SHA-256） | — | `11.23 s`（`91.21 MB/s`） |
+| 并发 1 GiB 下载吞吐 | — | `642.7 MB/s` |
+| 磁盘占用放大倍数 / 残留 `.part` 文件 | — | `1.001×` / `0` |
+| 1 GiB 手动硬链接备份（`--compression none`）持锁 / 总耗时 | — | `9.2 ms` / `5.4 s` |

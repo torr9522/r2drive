@@ -2,6 +2,29 @@
 
 本项目采用 `v主版本.次版本.补丁版本` 版本进位规则：次版本达到 `9` 后，下一次功能升级直接进位主版本并归零次版本（例如 `v1.9.1 -> v2.0.0`），同时保持对历史数据库、文件实体、账号与分享链接的向后兼容。
 
+## [v2.1.0-rc.1 (Unreleased Local Candidate)] - 2027-01-01
+
+> 本地开发与独立测试机验收完成，已创建本地冻结基线 `freeze/dx-wp-v2.1.0-local-accepted`；暂未推送远程仓库或发布正式 Release。
+
+### 架构与低资源优化
+- 拆分 `dxwp/` 核心模块包（配置、数据库、安全、有界 HTTP 服务、认证、分片存储、用户管理 API、`/api/v1` REST API），保留 `app.py` 兼容入口与零新增服务端依赖。
+- 启用 `BoundedThreadingHTTPServer`（默认 `max_workers=16`、`max_queue=64`、`socket_timeout=30s`）与 `deploy/r2-drive.service` / `install.sh` 内存及 I/O 护栏（`MemoryHigh=384M`、`MemoryMax=512M`、`TasksMax=64`、`IOWeight=50`）。
+- 1 GiB 不可压缩随机文件低内存压测实测：峰值 RSS `38.25 MB`（空闲 `28.05 MB`）、Swap 增量 `0.0 MB`、并发上传期间浏览延迟均值 `4.11 ms`、磁盘放大倍数 `1.001×`。
+
+### 多用户、密钥认证与默认私密
+- SQLite 非破坏式升级至 Schema v5（`schema_migrations` `[1,2,3,4,5]`）：扩展 `users` 表支持 `api_key_hash`/`api_key_prefix`/`note`/`quota_bytes`/`expires_at`/`disabled`/`last_used_at`/`api_key_rotated_at`，新增 `folders.is_public`（历史目录自动回填 `=1`）及 `upload_sessions` 表。
+- 新增 `POST /api/login/key` 密钥登录、`/api/admin/users*` 管理员用户管理接口与 `X-Target-User` 跨用户视角操作。
+- 新建网盘文件与目录默认私密；历史 `v2.0.0` 公开文件与公开目录保持兼容，且旧公开目录自动过滤其中的私密文件；禁用/过期/删除用户立即令会话、密钥与历史分享失效。
+
+### 大文件断点续传、AI API 与官方 CLI
+- 新增 `/api/drive/uploads*` 与 `/api/v1/*`（含 `/api/v1/uploads*`）单文件顺序偏移量断点续传协议，支持流式 SHA-256 校验、原子 `os.replace` 落盘、服务重启续传、过期清理与用户配额/全局磁盘预留保护。
+- 新增 OpenAPI 3.1 规范 [docs/openapi.yaml](docs/openapi.yaml) 与零依赖 Python 3.9+ 官方 CLI [client/dxwp.py](client/dxwp.py)（同时由 `/assets/dxwp.py` 提供在线下载）。
+
+### 前端界面与备份/巡检工具
+- 新增 `web/v21_ui.css` 与 `web/v21_ui.js`：登录页「账号登录 / 密钥登录」切换、仅管理员可见的「用户管理」（桌面表格 + 移动端卡片 + 搜索 + 快捷新建）、显式跨用户管理横幅、一次性密钥弹窗与「复制 AI 使用说明」（不含完整密钥）、浏览器大文件分片上传暂停/继续/取消与刷新恢复横幅。
+- 优化 `tools/dxwp_backup.py` 支持同文件系统硬链接流式快照（1 GiB `--compression none` 持 `LOCK_EX` 仅 `9.2 ms`）、`--compression none|fast|default`、备份嵌套路径拒绝、并发备份锁与 `os.nice(10)`（严格手动）。
+- 扩展 `tools/dxwp_audit.py` 新增多用户状态与分片上传孤儿临时文件巡检项。
+
 ## [v2.0.0] - 2026-12-30
 
 ### 完整源码审计与稳定性修复（第一轮）

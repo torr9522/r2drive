@@ -94,3 +94,12 @@
 | applied_at | INTEGER NOT NULL | 应用时间戳（Unix 秒） |
 
 当前迁移序列：`1: initial_core_tables`、`2: add_category_stats_and_sort_order_columns`、`3: add_session_csrf_token_column`、`4: ensure_lookup_and_sort_indexes`。不对同名项施加数据库级 `UNIQUE` 索引，以确保历史重名数据在升级后完整保留。
+
+## Schema v5（v2.1.0-rc.1 多用户与断点续传）
+
+从 `v2.0.0`（Schema v4）升级到 `v2.1.0-rc.1`（Schema v5）采用幂等、非破坏式自动迁移：
+
+1. **`users` 表新增列**：`api_key_hash`、`api_key_prefix`、`note`、`quota_bytes`（`NULL` 表示不限）、`expires_at`（`NULL` 表示永久）、`disabled`（默认 `0`）、`last_used_at`、`api_key_rotated_at`，并建立 `idx_users_api_key_hash` 唯一索引。
+2. **`folders` 表新增列**：`is_public INTEGER NOT NULL DEFAULT 0`。迁移时将所有已存在的历史 `drive` 文件夹自动回填 `is_public = 1` 以保持 `v2.0.0` 分享链接 100% 兼容，新建网盘文件夹默认 `is_public = 0`。
+3. **新增 `upload_sessions` 表**：记录分片上传会话 `id`、`user_id`、`folder_id`、`name`、`content_type`、`total_size`、`chunk_size`、`offset`、`storage_part_path`、`conflict_policy`、`fingerprint`、`expected_sha256`、`status`、`created_at`、`updated_at`、`expires_at`，用于重启恢复、配额预留与过期垃圾清理。
+4. 迁移完成后写入 `schema_migrations (version=5)` 并设置 `PRAGMA user_version = 5`。所有历史文件 ID、`storage_path`、分享 Token、下载统计、限额与排序键原样保留。

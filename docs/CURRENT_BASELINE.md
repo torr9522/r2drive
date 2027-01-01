@@ -199,3 +199,12 @@ SQLite 自 `v2.0.0` 起引入事务化幂等 `schema_migrations` 表与 `PRAGMA 
   - 新生产实例部署遵循依赖门禁暂停，待原生产实例升级并全部验收通过后再独立安装
   - 真实物理 iPhone / Android 手机未接通，保持标注 `NOT_TESTED_NO_DEVICE`
 
+
+## 本地已验收候选基线（v2.1.0-rc.1，未发布）
+
+- 候选版本标识：`v2.1.0-rc.1`（尚未合并 `main`，尚未推送 GitHub，尚未打 `v2.1.0` 正式 Tag）
+- 研发分支：`codex/dx-wp-v2.1.0-multiuser-ai`
+- 改造前本地冻结分支：`freeze/dx-wp-v2.0.0-before-multiuser`（指向 `7de27b054adb93d0ca2d53c90bc6fc90c63a848a`）
+- 改造后本地冻结分支：`freeze/dx-wp-v2.1.0-local-accepted`
+- 数据库版本：`PRAGMA user_version = 5`，`schema_migrations = [1, 2, 3, 4, 5]`
+- 独立测试环境状态：已部署精确候选 Commit，保留测试管理员、原测试文件与 1 个演示普通用户，只读巡检 `tools/dxwp_audit.py` 报告 `0` 项异常；两台生产服务器与 GitHub 远程仓库完全未触碰。
