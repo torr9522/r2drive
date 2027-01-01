@@ -194,9 +194,10 @@ class DxwpV21MultiuserAiTests(unittest.TestCase):
         self.assertEqual(HttpClient(self.port).req("GET", "/api/v1/me", headers=h_a, use_cookie=False)[0], 403)
         self.assertEqual(HttpClient(self.port).req("GET", pub_path, use_cookie=False)[0], 404)
 
-        # Re-enabling User A does NOT resurrect old revoked public share!
+        # Re-enabling User A restores paused public share (v2.1.0-rc.2 decoupled lifecycle); old session remains dead!
         self.assertEqual(self.admin.req("PATCH", f"/api/admin/users/{ua['id']}", {"disabled": False})[0], 200)
-        self.assertEqual(HttpClient(self.port).req("GET", pub_path, use_cookie=False)[0], 404)
+        self.assertEqual(cli_a.req("GET", "/api/me")[0], 401)
+        self.assertEqual(HttpClient(self.port).req("GET", pub_path, use_cookie=False)[0], 200)
 
         # 6. Key reset immediately invalidates old key & old browser session; new key works
         st, _, _ = cli_a.req("POST", "/api/login/key", {"apiKey": key_a}, use_cookie=False)

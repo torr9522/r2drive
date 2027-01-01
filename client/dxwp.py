@@ -379,11 +379,9 @@ class DxwpClient:
 
         parts_head = (
             f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="path"\r\n\r\n{remote_dir}\r\n'
+            f'Content-Disposition: form-data; name="folderId"\r\n\r\nroot\r\n'
             f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="conflictPolicy"\r\n\r\n{conflict_policy}\r\n'
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="sha256"\r\n\r\n{local_sha}\r\n'
             f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
             f"Content-Type: {ctype}\r\n\r\n"
@@ -391,7 +389,8 @@ class DxwpClient:
         parts_tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
         total_len = len(parts_head) + file_size + len(parts_tail)
 
-        req_path = f"{self.base_path}/api/v1/files/upload"
+        q = urllib.parse.urlencode({"path": remote_dir, "sha256": local_sha})
+        req_path = f"{self.base_path}/api/v1/upload?{q}"
         conn = self._get_conn()
         try:
             self.http_requests += 1
@@ -883,11 +882,12 @@ def main():
             sys.exit(EXIT_OK)
 
         if args.cmd == "mkdir":
-            _, _, data = client.request_json("POST", "/api/v1/folders/ensure-path", body={"path": args.path})
+            _, _, data = client.request_json("POST", "/api/v1/folders", body={"path": args.path, "ensure": True})
+            finfo = data.get("folder", data)
             if args.json:
                 print(json.dumps(data, ensure_ascii=False, indent=2))
             else:
-                print(f"目录就绪：{data['path']} (folderId={data['folderId']})")
+                print(f"目录就绪：{finfo.get('path', args.path)} (folderId={finfo.get('id', 'root')})")
             sys.exit(EXIT_OK)
 
         if args.cmd == "upload":
@@ -1011,18 +1011,19 @@ def main():
             sys.exit(EXIT_OK)
 
         if args.cmd == "mv":
-            _, _, dst = client.request_json("POST", "/api/v1/folders/ensure-path", body={"path": args.target_dir})
+            _, _, dst_resp = client.request_json("POST", "/api/v1/folders", body={"path": args.target_dir, "ensure": True})
+            dst_f = dst_resp.get("folder", dst_resp)
             _, _, data = client.request_json(
                 "POST",
                 "/api/v1/items/move",
                 body={
                     "category": "drive",
                     "items": [{"type": "file", "id": args.file_id}],
-                    "folderId": dst["folderId"],
+                    "folderId": dst_f.get("id", "root"),
                     "conflictPolicy": args.conflict,
                 },
             )
-            print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else f"移动完成：{args.file_id} -> {dst['path']}")
+            print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else f"移动完成：{args.file_id} -> {dst_f.get('path', args.target_dir)}")
             sys.exit(EXIT_OK)
 
         if args.cmd == "share":

@@ -139,12 +139,13 @@ def create_backup(
     if not os.access(out_file.parent, os.W_OK | os.X_OK):
         raise PermissionError(f"目标目录无写入权限: {out_file.parent}")
     # Also respect read-only directory mode bits (0500/0555) even when invoked as root
+    dir_mode = None
     try:
         dir_mode = out_file.parent.stat().st_mode
-        if (dir_mode & 0o222) == 0:
-            raise PermissionError(f"目标目录处于只读权限 ({oct(dir_mode & 0o777)}): {out_file.parent}")
     except OSError:
         pass
+    if dir_mode is not None and (dir_mode & 0o222) == 0:
+        raise PermissionError(f"目标目录处于只读权限 ({oct(dir_mode & 0o777)}): {out_file.parent}")
 
     if low_priority and hasattr(os, "nice"):
         try:
