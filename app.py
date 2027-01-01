@@ -654,7 +654,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "Not found")
         except HttpError as exc:
             payload = {"error": exc.message}
-            if path.startswith("/api/v1/"):
+            if path.startswith(("/api/v1/", "/api/admin/")) and exc.code:
                 payload["code"] = exc.code
             self.json(payload, exc.status, headers=exc.headers)
         except Exception:

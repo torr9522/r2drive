@@ -218,12 +218,27 @@ def audit_data_dir(data_dir: str) -> dict:
         "upload_anomalies": upload_anomalies,
     }
     total_issues = sum(len(v) for v in issues.values())
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from dxwp.keystore import master_key_status as _mk_status
+    _mk_conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    _mk_conn.row_factory = sqlite3.Row
+    try:
+        _mks = _mk_status(_mk_conn, data_dir=base)
+    finally:
+        _mk_conn.close()
+    mk_report = {
+        "status": _mks["status"],
+        "keyId": _mks["keyId"],
+        "viewableKeyUsers": sum(1 for u in users_rows if u.get("role") != "admin" and u.get("api_key_encrypted")),
+        "legacyHashOnlyUsers": sum(1 for u in users_rows if u.get("role") != "admin" and u.get("api_key_hash") and not u.get("api_key_encrypted")),
+    }
     return {
         "readOnly": True,
         "dataDir": str(base),
         "schemaUserVersion": user_version,
         "schemaMigrations": schema_versions,
         "sqliteIntegrityOk": integrity_ok,
+        "masterKey": mk_report,
         "counts": {
             "users": len(users),
             "admins": sum(1 for u in users_rows if u.get("role") == "admin"),
