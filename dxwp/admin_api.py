@@ -6,7 +6,9 @@ import uuid
 from dxwp.auth import user_status, user_storage_summary
 from dxwp.db import db, write_guard
 from dxwp.errors import HttpError
-from dxwp.security import generate_api_key, hash_password, now
+import hmac
+from dxwp.keystore import decrypt_user_api_key, encrypt_user_api_key, master_key_status
+from dxwp.security import generate_api_key, hash_password, now, sha256
 from dxwp.storage import cancel_upload_session, disk_space_info, sweep_expired_uploads, upload_session_dto
 from dxwp.utils import clean_name, remove_file
 
@@ -39,8 +41,26 @@ def _parse_expires_at(value):
     return ts
 
 
-def _admin_user_dto(conn, row):
+def _key_decrypt_state(row, mk_info):
+    if row["role"] == "admin" or not row["api_key_hash"]:
+        return "none", False
+    enc = row["api_key_encrypted"] if "api_key_encrypted" in row.keys() else None
+    stored_kid = row["api_key_key_id"] if "api_key_key_id" in row.keys() else None
+    if not enc:
+        return "legacy_unencrypted", False
+    st = mk_info.get("status")
+    if st != "ok":
+        return "master_key_missing", False
+    if stored_kid and mk_info.get("keyId") and stored_kid != mk_info["keyId"]:
+        return "master_key_mismatch", False
+    return "available", True
+
+
+def _admin_user_dto(conn, row, mk_info=None):
     summary = user_storage_summary(conn, row["id"], row["quota_bytes"])
+    if mk_info is None:
+        mk_info = master_key_status(conn)
+    dec_state, can_view = _key_decrypt_state(row, mk_info)
     return {
         "id": row["id"],
         "username": row["username"],
@@ -57,6 +77,9 @@ def _admin_user_dto(conn, row):
         "imageFiles": summary["imageFiles"],
         "folderCount": summary["folders"],
         "hasApiKey": bool(row["api_key_hash"]),
+        "hasEncryptedKey": bool(row["api_key_encrypted"]) if "api_key_encrypted" in row.keys() else False,
+        "canViewKey": can_view,
+        "keyDecryptState": dec_state,
         "apiKeyPrefix": row["api_key_prefix"] or "",
         "keyVersion": int(row["key_version"] or 1),
         "createdAt": int(row["created_at"]),
@@ -84,15 +107,16 @@ def handle_admin_api(handler, auth_user, path, parsed):
     if handler.command == "GET" and path == "/api/admin/users":
         q = (qs.get("q", [""])[0] or "").strip().lower()
         with db() as conn:
+            mk_info = master_key_status(conn)
             rows = conn.execute("SELECT * FROM users ORDER BY CASE WHEN role='admin' THEN 0 ELSE 1 END, created_at ASC, id ASC").fetchall()
-            items = [_admin_user_dto(conn, r) for r in rows]
+            items = [_admin_user_dto(conn, r, mk_info) for r in rows]
             if q:
                 items = [
                     x for x in items
                     if q in x["username"].lower() or q in x["note"].lower() or q in x["apiKeyPrefix"].lower()
                 ]
             disk = disk_space_info(conn)
-        return handler.json({"users": items, "disk": disk})
+        return handler.json({"users": items, "disk": disk, "masterKeyStatus": mk_info["status"]})
 
     # POST /api/admin/users (create ordinary user with role='user' + auto-generated 256-bit API key)
     if handler.command == "POST" and path == "/api/admin/users":
@@ -110,23 +134,29 @@ def handle_admin_api(handler, auth_user, path, parsed):
         user_id = str(uuid.uuid4())
         ts = now()
 
-        with db() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            dup = conn.execute("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)", (username,)).fetchone()
-            if dup:
-                raise HttpError(409, "用户名已存在", code="USER_EXISTS")
-            conn.execute(
-                """
-                INSERT INTO users
-                  (id, username, password_hash, salt, role, disabled, note, quota_bytes, expires_at,
-                   api_key_hash, api_key_prefix, key_version, last_used_at, created_at)
-                VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, 1, NULL, ?)
-                """,
-                (user_id, username, sentinel_pw, salt, disabled, note, quota_bytes, expires_at, key_hash, key_prefix, ts),
-            )
-            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-            dto = _admin_user_dto(conn, row)
-        return handler.json({"user": dto, "apiKey": raw_key}, 201)
+        with write_guard():
+            with db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                dup = conn.execute("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)", (username,)).fetchone()
+                if dup:
+                    raise HttpError(409, "用户名已存在", code="USER_EXISTS")
+                enc_key, mk_id = encrypt_user_api_key(conn, user_id, raw_key, key_hash)
+                conn.execute(
+                    """
+                    INSERT INTO users
+                      (id, username, password_hash, salt, role, disabled, note, quota_bytes, expires_at,
+                       api_key_hash, api_key_prefix, api_key_encrypted, api_key_key_id, key_version, last_used_at, created_at)
+                    VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?)
+                    """,
+                    (user_id, username, sentinel_pw, salt, disabled, note, quota_bytes, expires_at, key_hash, key_prefix, enc_key, mk_id, ts),
+                )
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+                dto = _admin_user_dto(conn, row)
+        return handler.json(
+            {"user": dto, "apiKey": raw_key},
+            201,
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"},
+        )
 
     # Admin uploads list & cleanup
     if handler.command == "GET" and path == "/api/admin/uploads":
@@ -148,33 +178,94 @@ def handle_admin_api(handler, auth_user, path, parsed):
         uid = urllib.parse.unquote(m.group(1))
         return handler.json(cancel_upload_session(auth_user, uid, is_admin=True))
 
-    # User-specific routes: /api/admin/users/{id}[/reset-key|/delete-preview]
+    # User-specific routes: /api/admin/users/{id}[/key|/backfill-key|/reset-key|/delete-preview]
+    m_key = re.match(r"^/api/admin/users/([^/]+)/key$", path)
+    if m_key and handler.command == "GET":
+        uid = urllib.parse.unquote(m_key.group(1))
+        with db() as conn:
+            target = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            if not target:
+                raise HttpError(404, "用户不存在", code="USER_NOT_FOUND")
+            if target["role"] == "admin":
+                raise HttpError(400, "管理员使用账号密码登录，无普通用户访问密钥", code="ADMIN_KEY_UNSUPPORTED")
+            enc_val = target["api_key_encrypted"] if "api_key_encrypted" in target.keys() else None
+            raw_key = decrypt_user_api_key(conn, target["id"], target["api_key_hash"] or "", enc_val or "")
+            origin = handler.origin()
+        cfg_text = f"DXWP_URL={origin}\nDXWP_API_KEY={raw_key}\n"
+        return handler.json(
+            {
+                "userId": target["id"],
+                "username": target["username"],
+                "apiKey": raw_key,
+                "apiKeyPrefix": target["api_key_prefix"] or "",
+                "siteUrl": origin,
+                "configText": cfg_text,
+            },
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+                "X-Robots-Tag": "noindex",
+            },
+        )
+
+    m_backfill = re.match(r"^/api/admin/users/([^/]+)/backfill-key$", path)
+    if m_backfill and handler.command == "POST":
+        uid = urllib.parse.unquote(m_backfill.group(1))
+        body = handler.read_json()
+        raw_key = str(body.get("apiKey") or "").strip()
+        if not raw_key:
+            raise HttpError(400, "缺少原始密钥 apiKey", code="BAD_REQUEST")
+        digest = sha256(raw_key)
+        with write_guard():
+            with db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                target = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+                if not target:
+                    raise HttpError(404, "用户不存在", code="USER_NOT_FOUND")
+                if target["role"] == "admin" or not target["api_key_hash"]:
+                    raise HttpError(400, "该用户不支持补录访问密钥", code="ADMIN_KEY_UNSUPPORTED")
+                if not hmac.compare_digest(target["api_key_hash"], digest):
+                    raise HttpError(400, "提供的密钥与数据库现有摘要不匹配，已拒绝补录", code="KEY_HASH_MISMATCH")
+                enc_key, mk_id = encrypt_user_api_key(conn, uid, raw_key, target["api_key_hash"])
+                conn.execute(
+                    "UPDATE users SET api_key_encrypted = ?, api_key_key_id = ? WHERE id = ?",
+                    (enc_key, mk_id, uid),
+                )
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+                dto = _admin_user_dto(conn, row)
+        return handler.json({"ok": True, "user": dto})
+
     m_reset = re.match(r"^/api/admin/users/([^/]+)/reset-key$", path)
     if m_reset and handler.command == "POST":
         uid = urllib.parse.unquote(m_reset.group(1))
         raw_key, key_hash, key_prefix = generate_api_key()
         part_paths = []
-        with db() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            target = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-            if not target:
-                raise HttpError(404, "用户不存在", code="USER_NOT_FOUND")
-            if target["role"] == "admin":
-                raise HttpError(400, "管理员使用账号密码登录，不支持普通用户密钥重置", code="ADMIN_KEY_UNSUPPORTED")
-            new_ver = int(target["key_version"] or 1) + 1
-            conn.execute(
-                "UPDATE users SET api_key_hash = ?, api_key_prefix = ?, key_version = ? WHERE id = ?",
-                (key_hash, key_prefix, new_ver, uid),
-            )
-            conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
-            for up in conn.execute("SELECT id, temp_path FROM upload_sessions WHERE user_id = ? AND status = 'active'", (uid,)).fetchall():
-                part_paths.append(up["temp_path"])
-            conn.execute("UPDATE upload_sessions SET status = 'cancelled', updated_at = ? WHERE user_id = ? AND status = 'active'", (now(), uid))
-            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-            dto = _admin_user_dto(conn, row)
+        with write_guard():
+            with db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                target = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+                if not target:
+                    raise HttpError(404, "用户不存在", code="USER_NOT_FOUND")
+                if target["role"] == "admin":
+                    raise HttpError(400, "管理员使用账号密码登录，不支持普通用户密钥重置", code="ADMIN_KEY_UNSUPPORTED")
+                enc_key, mk_id = encrypt_user_api_key(conn, uid, raw_key, key_hash)
+                new_ver = int(target["key_version"] or 1) + 1
+                conn.execute(
+                    "UPDATE users SET api_key_hash = ?, api_key_prefix = ?, api_key_encrypted = ?, api_key_key_id = ?, key_version = ? WHERE id = ?",
+                    (key_hash, key_prefix, enc_key, mk_id, new_ver, uid),
+                )
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+                for up in conn.execute("SELECT id, temp_path FROM upload_sessions WHERE user_id = ? AND status = 'active'", (uid,)).fetchall():
+                    part_paths.append(up["temp_path"])
+                conn.execute("UPDATE upload_sessions SET status = 'cancelled', updated_at = ? WHERE user_id = ? AND status = 'active'", (now(), uid))
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+                dto = _admin_user_dto(conn, row)
         for pp in part_paths:
             remove_file(pp)
-        return handler.json({"user": dto, "apiKey": raw_key})
+        return handler.json(
+            {"user": dto, "apiKey": raw_key},
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"},
+        )
 
     m_preview = re.match(r"^/api/admin/users/([^/]+)/delete-preview$", path)
     if m_preview and handler.command == "GET":

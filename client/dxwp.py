@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-CLI_VERSION = "2.1.0-rc.2"
+CLI_VERSION = "2.1.0-rc.3"
 IO_BUF_SIZE = 256 * 1024
 
 EXIT_OK = 0
