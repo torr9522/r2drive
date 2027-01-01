@@ -67,7 +67,18 @@ from dxwp.auth import (
     user_status,
     user_storage_summary,
 )
+from dxwp.admin_api import handle_admin_api
+from dxwp.api_v1 import handle_api_v1
 from dxwp.errors import HttpError
+from dxwp.storage import (
+    cancel_upload_session,
+    check_upload_capacity,
+    complete_upload_session,
+    create_upload_session,
+    get_upload_session,
+    sweep_expired_uploads,
+    write_upload_chunk,
+)
 from dxwp.security import (
     API_KEY_TAG,
     LOGIN_LIMITER,
@@ -643,6 +654,8 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": "服务器错误"}, 500)
 
     def api(self, path, parsed):
+        if path.startswith("/api/v1/"):
+            return handle_api_v1(self, path, parsed, file_dto)
         if self.command == "GET" and path == "/api/status":
             with db() as conn:
                 count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
@@ -663,6 +676,8 @@ class Handler(BaseHTTPRequestHandler):
         user = self.require_auth()
         if self.command in ("POST", "PUT", "PATCH", "DELETE"):
             self.verify_csrf(user)
+            if path.startswith("/api/drive/uploads"):
+                return self._api_authed(user, path, parsed)
             with write_guard():
                 return self._api_authed(user, path, parsed)
         return self._api_authed(user, path, parsed)
@@ -689,6 +704,9 @@ class Handler(BaseHTTPRequestHandler):
                 },
                 headers=hdrs or None,
             )
+
+        if path.startswith("/api/admin/"):
+            return handle_admin_api(self, auth_user, path, parsed)
 
         qs = urllib.parse.parse_qs(parsed.query)
         target_id = (self.headers.get("X-Target-User") or qs.get("userId", [""])[0] or "").strip()
@@ -718,6 +736,38 @@ class Handler(BaseHTTPRequestHandler):
             return self.list_files(user, qs.get("folderId", ["root"])[0])
         if self.command == "POST" and path == "/api/upload":
             return self.upload(user)
+        if self.command == "POST" and path == "/api/drive/uploads":
+            body = self.read_json()
+            dto, resumed = create_upload_session(user, body)
+            return self.json({"upload": dto, "resumed": resumed}, 200 if resumed else 201)
+        m_ucomp = re.match(r"^/api/drive/uploads/([^/]+)/complete$", path)
+        if m_ucomp and self.command == "POST":
+            uid = urllib.parse.unquote(m_ucomp.group(1))
+            body = self.read_json() if int(self.headers.get("Content-Length") or "0") > 0 else {}
+            res, already = complete_upload_session(user, uid, body=body, origin=self.origin(), file_dto_fn=file_dto)
+            return self.json(res, 200 if already or res.get("skipped") else 201)
+        m_up = re.match(r"^/api/drive/uploads/([^/]+)$", path)
+        if m_up:
+            uid = urllib.parse.unquote(m_up.group(1))
+            if self.command in ("GET", "HEAD"):
+                dto = get_upload_session(user, uid)
+                hdrs = [("Upload-Offset", str(dto["offset"])), ("Upload-Length", str(dto["totalSize"]))]
+                if self.command == "HEAD":
+                    return self.send_bytes(b"", "application/octet-stream", 200, headers=hdrs)
+                return self.json({"upload": dto}, 200, headers=hdrs)
+            if self.command == "PATCH":
+                off_raw = self.headers.get("Upload-Offset")
+                if off_raw is None:
+                    raise HttpError(400, "缺少 Upload-Offset 请求头")
+                try:
+                    offset = int(off_raw)
+                    clen = int(self.headers.get("Content-Length") or "0")
+                except ValueError as err:
+                    raise HttpError(400, "偏移量或长度无效") from err
+                dto = write_upload_chunk(user, uid, offset, clen, self.rfile, checksum_header=self.headers.get("Upload-Checksum"))
+                return self.json({"upload": dto}, 200, headers=[("Upload-Offset", str(dto["offset"]))])
+            if self.command == "DELETE":
+                return self.json(cancel_upload_session(user, uid, is_admin=(auth_user["role"] == "admin")))
         if self.command == "POST" and path == "/api/items/reorder":
             return self.reorder_items(user)
         if self.command == "POST" and path == "/api/items/move":
@@ -886,11 +936,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def stats(self, user):
         with db() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) AS c, COALESCE(SUM(size), 0) AS b FROM files WHERE user_id = ? AND file_category = 'drive'",
-                (user["id"],),
-            ).fetchone()
-        self.json({"totalFiles": row["c"], "totalBytes": row["b"]})
+            summary = user_storage_summary(conn, user["id"], user.get("quota_bytes"))
+        self.json({
+            "totalFiles": summary["driveFiles"],
+            "totalBytes": summary["driveBytes"],
+            "usedBytes": summary["usedBytes"],
+            "reservedBytes": summary["reservedBytes"],
+            "quotaBytes": summary["quotaBytes"],
+            "availableQuotaBytes": summary["availableQuotaBytes"],
+        })
 
     def list_folders(self, user):
         with db() as conn:
@@ -991,10 +1045,14 @@ class Handler(BaseHTTPRequestHandler):
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
         content_type = item.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
         try:
+            approx_len = int(self.headers.get("Content-Length") or "0")
+            with db() as conn:
+                check_upload_capacity(conn, user, max(0, approx_len))
             size, uploaded_sha = copy_upload(item, storage_path)
             ts = now()
             with db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                check_upload_capacity(conn, user, size, already_on_disk=size)
                 if self.name_exists_conn(conn, user["id"], "drive", folder_id, name, "file"):
                     if conflict_policy == "cancel":
                         raise HttpError(409, "当前目录已存在同名文件")
@@ -1103,6 +1161,9 @@ class Handler(BaseHTTPRequestHandler):
         os.makedirs(user_dir, exist_ok=True)
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
         try:
+            approx_len = int(self.headers.get("Content-Length") or "0")
+            with db() as conn:
+                check_upload_capacity(conn, user, max(0, approx_len))
             size, uploaded_sha = copy_upload(item, storage_path)
             if not valid_image_signature(storage_path, extension):
                 raise HttpError(400, "不支持该图片格式")
@@ -1110,6 +1171,7 @@ class Handler(BaseHTTPRequestHandler):
             ts = now()
             with db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                check_upload_capacity(conn, user, size, already_on_disk=size)
                 if self.name_exists_conn(conn, user["id"], "image_host", folder_id, name, "file"):
                     if conflict_policy == "cancel":
                         raise HttpError(409, "当前目录已存在同名文件")
@@ -2135,6 +2197,7 @@ def assert_download_allowed(row, expected_bytes=None):
 
 if __name__ == "__main__":
     init_db()
+    sweep_expired_uploads(clean_orphans=True)
     host = os.environ.get("R2_DRIVE_HOST", "127.0.0.1")
     port = int(os.environ.get("R2_DRIVE_PORT", "8090"))
     server = BoundedThreadingHTTPServer((host, port), Handler)

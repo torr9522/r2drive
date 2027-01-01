@@ -1,0 +1,221 @@
+openapi: 3.1.0
+info:
+  title: dx-wp AI & File Relay API
+  version: 2.1.0-rc.1
+  description: >
+    Versioned Bearer-authenticated REST API for dx-wp (R2 Drive Personal Edition).
+    Designed for automated AI project backup relay, resumable chunked uploads,
+    server-side SHA-256 verification, and quota-protected private storage.
+servers:
+  - url: https://example.com
+security:
+  - BearerAuth: []
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: dxwp_sk_<token>
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error, code]
+      properties:
+        error: { type: string }
+        code: { type: string }
+    FileRecord:
+      type: object
+      properties:
+        id: { type: string }
+        folderId: { type: string }
+        path: { type: string }
+        dirPath: { type: string }
+        name: { type: string }
+        size: { type: integer }
+        contentType: { type: string }
+        sha256: { type: ["string", "null"] }
+        isPublic: { type: boolean }
+        publicUrl: { type: ["string", "null"] }
+        shareUrl: { type: ["string", "null"] }
+        downloadUrl: { type: string }
+        downloadCount: { type: integer }
+        downloadBytes: { type: integer }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
+    UploadSession:
+      type: object
+      properties:
+        uploadId: { type: string }
+        folderId: { type: string }
+        name: { type: string }
+        totalSize: { type: integer }
+        chunkSize: { type: integer }
+        offset: { type: integer }
+        status: { type: string, enum: [active, committed, cancelled, expired] }
+        committedFileId: { type: ["string", "null"] }
+        expiresAt: { type: integer }
+paths:
+  /api/v1/me:
+    get:
+      summary: Get current authenticated user identity and quota summary
+      responses:
+        "200": { description: Authenticated user profile }
+        "401": { description: Invalid or missing API key }
+        "403": { description: User disabled or expired }
+  /api/v1/storage:
+    get:
+      summary: Get user quota usage and server uploadable capacity
+      responses:
+        "200": { description: Storage capacity summary }
+  /api/v1/folders:
+    get:
+      summary: List drive folders (optionally by parentId or path)
+      parameters:
+        - name: parentId
+          in: query
+          schema: { type: string }
+        - name: path
+          in: query
+          schema: { type: string }
+      responses:
+        "200": { description: Folder list }
+    post:
+      summary: Create folder or recursively ensure logical path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                path: { type: string, example: "/项目备份/dx-wp/2027-01-01" }
+                name: { type: string }
+                parentId: { type: string }
+                ensure: { type: boolean }
+      responses:
+        "201": { description: Created folder }
+        "409": { description: Folder name conflict }
+  /api/v1/files:
+    get:
+      summary: List files and subfolders in a directory
+      parameters:
+        - name: folderId
+          in: query
+          schema: { type: string }
+        - name: path
+          in: query
+          schema: { type: string }
+      responses:
+        "200": { description: Directory listing }
+  /api/v1/upload:
+    post:
+      summary: Single-shot multipart file upload (default private, server SHA-256)
+      parameters:
+        - name: path
+          in: query
+          schema: { type: string }
+        - name: sha256
+          in: query
+          schema: { type: string }
+      responses:
+        "201": { description: Uploaded file record }
+        "409": { description: Name conflict }
+        "413": { description: Quota exceeded or file too large }
+        "507": { description: Server disk safety reserve triggered }
+  /api/v1/uploads:
+    post:
+      summary: Create or idempotently resume a chunked upload session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, totalSize]
+              properties:
+                name: { type: string }
+                totalSize: { type: integer }
+                chunkSize: { type: integer }
+                folderId: { type: string }
+                path: { type: string }
+                conflictPolicy: { type: string, enum: [rename, fail, skip] }
+                sha256: { type: string }
+                fingerprint: { type: string }
+      responses:
+        "201": { description: Created upload session }
+        "200": { description: Resumed existing active session }
+        "413": { description: Quota exceeded }
+        "507": { description: Insufficient disk space }
+  /api/v1/uploads/{id}:
+    head:
+      summary: Query authoritative Upload-Offset and Upload-Length
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Offset returned in Upload-Offset header }
+    get:
+      summary: Get upload session JSON status
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Upload session status }
+    patch:
+      summary: Stream raw binary chunk at exact Upload-Offset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: Upload-Offset, in: header, required: true, schema: { type: integer } }
+        - { name: Upload-Checksum, in: header, required: false, schema: { type: string, example: "sha256 <hex>" } }
+      responses:
+        "200": { description: Updated offset }
+        "409": { description: Offset mismatch }
+        "460": { description: Chunk checksum mismatch }
+    delete:
+      summary: Cancel upload session and immediately release reserved space
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Cancelled }
+  /api/v1/uploads/{id}/complete:
+    post:
+      summary: Idempotently verify full-file SHA-256 and atomically commit uploaded file
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "201": { description: Committed file record with server-computed sha256 }
+        "200": { description: Already committed (idempotent) }
+        "400": { description: SHA-256 mismatch }
+  /api/v1/files/{id}:
+    get:
+      summary: Get file metadata (pass ?verify=1 to recompute SHA-256 on disk)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: verify, in: query, schema: { type: string } }
+      responses:
+        "200": { description: File metadata }
+    patch:
+      summary: Rename file
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Updated file }
+    delete:
+      summary: Delete file and release space
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Deleted }
+  /api/v1/files/{id}/download:
+    get:
+      summary: Download private or public file (supports HTTP Range)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Full binary stream }
+        "206": { description: Partial content }
+  /api/v1/files/{id}/share:
+    post:
+      summary: Toggle public sharing on a file
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Updated share state }
