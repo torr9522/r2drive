@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-CLI_VERSION = "2.1.0-rc.3"
+CLI_VERSION = "2.1.0-rc.4"
 IO_BUF_SIZE = 256 * 1024
 
 EXIT_OK = 0
@@ -83,7 +83,50 @@ def default_config_dir():
     return home / ".config" / "dxwp"
 
 
-def load_config(config_path=None, profile=None):
+def load_pure_key_file(key_file_path):
+    p = pathlib.Path(key_file_path).expanduser()
+    if not p.is_file():
+        raise CliError(f"密钥文件不存在：{p}", EXIT_CONFIG, "KEY_FILE_NOT_FOUND")
+    if os.name == "posix":
+        try:
+            mode = stat.S_IMODE(p.stat().st_mode)
+            if mode & 0o077:
+                print(
+                    f"[WARN] 密钥文件权限过宽 ({oct(mode)}): {p}，建议执行 chmod 600",
+                    file=sys.stderr,
+                )
+        except OSError:
+            pass
+    raw_bytes = p.read_bytes()
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        raw_bytes = raw_bytes[3:]
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise CliError(f"密钥文件不是有效的 UTF-8 文本：{p}", EXIT_CONFIG, "INVALID_KEY_FILE_ENCODING") from err
+    # Reject multi-line files (allow only optional single trailing newline)
+    stripped_tail = text.rstrip("\r\n")
+    if not stripped_tail:
+        raise CliError(f"密钥文件为空：{p}", EXIT_CONFIG, "EMPTY_KEY_FILE")
+    if "\n" in stripped_tail or "\r" in stripped_tail:
+        raise CliError(
+            f"纯密钥文件格式无效（检测到多行内容）：{p}。纯密钥 .env 应仅含一行原始 Key；若是 DXWP_URL/DXWP_API_KEY 变量配置请改用 --config",
+            EXIT_CONFIG,
+            "INVALID_KEY_FILE_MULTILINE",
+        )
+    key = stripped_tail.strip()
+    if not key:
+        raise CliError(f"密钥文件为空：{p}", EXIT_CONFIG, "EMPTY_KEY_FILE")
+    if "=" in key or any(ch.isspace() for ch in key):
+        raise CliError(
+            f"纯密钥文件不得包含变量名、等号或空白字符：{p}（若是变量配置文件请改用 --config）",
+            EXIT_CONFIG,
+            "INVALID_KEY_FILE_FORMAT",
+        )
+    return key
+
+
+def load_config(config_path=None, profile=None, url_override=None, key_file=None):
     cfg_dir = default_config_dir()
     if config_path:
         path = pathlib.Path(config_path).expanduser()
@@ -113,8 +156,14 @@ def load_config(config_path=None, profile=None):
     elif config_path or profile:
         raise CliError(f"配置文件不存在：{path}", EXIT_CONFIG, "CONFIG_NOT_FOUND")
 
-    url = (os.environ.get("DXWP_URL") or values.get("DXWP_URL") or values.get("SITE_URL") or "").strip().rstrip("/")
-    api_key = (os.environ.get("DXWP_API_KEY") or values.get("DXWP_API_KEY") or "").strip()
+    kf = key_file or os.environ.get("DXWP_KEY_FILE")
+    key_from_file = load_pure_key_file(kf) if kf else ""
+    raw_url = (url_override or os.environ.get("DXWP_URL") or values.get("DXWP_URL") or values.get("SITE_URL") or "").strip().rstrip("/")
+    # Allow passing either site root (https://host) OR API root (https://host/api/v1/)
+    if raw_url.endswith("/api/v1"):
+        raw_url = raw_url[:-7].rstrip("/")
+    url = raw_url
+    api_key = (key_from_file or os.environ.get("DXWP_API_KEY") or values.get("DXWP_API_KEY") or "").strip()
     if not url:
         raise CliError(
             f"未配置网盘地址 DXWP_URL（可在环境变量或 {path} 中配置）",
@@ -786,6 +835,8 @@ def upload_one_file(
 
 def main():
     parser = argparse.ArgumentParser(prog="dxwp", description="dx-wp 官方轻量命令行上传客户端")
+    parser.add_argument("--url", help="指定网盘地址（可填站点根地址或 /api/v1/ 地址，配合 --key-file 使用）")
+    parser.add_argument("--key-file", help="指定纯密钥文件（例如 a.env，文件内仅含一行原始 Key，无变量名）")
     parser.add_argument("--config", help="指定凭据配置文件路径（默认 ~/.config/dxwp/config.env）")
     parser.add_argument("--profile", help="指定配置方案名（读取 ~/.config/dxwp/profiles/<name>.env）")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果（适合 AI 自动化解析）")
@@ -848,7 +899,7 @@ def main():
     args = parser.parse_args()
     client = None
     try:
-        base_url, api_key, cfg_dir = load_config(args.config, args.profile)
+        base_url, api_key, cfg_dir = load_config(args.config, args.profile, url_override=args.url, key_file=args.key_file)
         client = DxwpClient(base_url, api_key, timeout=args.timeout)
 
         if args.cmd == "whoami":

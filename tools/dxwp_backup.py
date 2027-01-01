@@ -122,7 +122,13 @@ def create_backup(
     lock_timeout: float = 30.0,
     compression: str = "fast",
     low_priority: bool = True,
+    mode: str = "data",
 ) -> dict:
+    if mode not in ("data", "full"):
+        raise ValueError(f"不支持的备份模式: {mode}（仅支持 data 或 full）")
+    sys.path.insert(0, str(REPO_ROOT))
+    from dxwp.config import APP_VERSION
+    from dxwp.keystore import decrypt_user_api_key, load_master_key, master_key_path
     src_base = Path(data_dir).resolve()
     src_db = src_base / "drive.sqlite3"
     src_storage = src_base / "storage"
@@ -203,10 +209,49 @@ def create_backup(
             staged_storage = staging / "storage"
             staged_storage.mkdir(mode=0o700, exist_ok=True)
 
+            staged_mk = None
+            mk_meta = None
             # --- POINT-IN-TIME CONSISTENT SNAPSHOT WINDOW (LOCK_EX) ---
             t0 = time.monotonic()
             with exclusive_snapshot_lock(src_base, timeout_sec=lock_timeout):
                 sqlite_online_backup(src_db, staged_db)
+                if mode == "full":
+                    src_mk = master_key_path(data_dir=src_base)
+                    conn_mk_chk = sqlite3.connect(str(staged_db))
+                    conn_mk_chk.row_factory = sqlite3.Row
+                    try:
+                        ucols = {r["name"] for r in conn_mk_chk.execute("PRAGMA table_info(users)").fetchall()}
+                        enc_rows = []
+                        if "api_key_encrypted" in ucols:
+                            enc_rows = conn_mk_chk.execute(
+                                "SELECT id, api_key_hash, api_key_encrypted FROM users WHERE api_key_encrypted IS NOT NULL AND api_key_encrypted != ''"
+                            ).fetchall()
+                        raw_mk, mk_kid = load_master_key(conn_mk_chk, create_if_safe=False, data_dir=src_base)
+                        if enc_rows and (raw_mk is None or not src_mk.is_file()):
+                            raise RuntimeError("完整迁移备份失败：数据库存在已加密用户密钥，但加密主密钥文件缺失或不可读，已拒绝生成不完整归档")
+                        if src_mk.is_file() and raw_mk is not None:
+                            # Verify every encrypted key row decrypts cleanly under this point-in-time master key
+                            for er in enc_rows:
+                                decrypt_user_api_key(conn_mk_chk, er["id"], er["api_key_hash"] or "", er["api_key_encrypted"], data_dir=src_base)
+                            staged_sec = staging / "secrets"
+                            staged_sec.mkdir(mode=0o700, exist_ok=True)
+                            staged_mk = staged_sec / "master.key"
+                            fd_mk = os.open(str(staged_mk), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+                            try:
+                                os.write(fd_mk, src_mk.read_bytes())
+                                os.fsync(fd_mk)
+                            finally:
+                                os.close(fd_mk)
+                            os.chmod(staged_mk, 0o600)
+                            mk_meta = {
+                                "archivePath": "secrets/master.key",
+                                "keyId": mk_kid,
+                                "size": staged_mk.stat().st_size,
+                                "sha256": sha256_file(staged_mk),
+                                "verifiedEncryptedKeys": len(enc_rows),
+                            }
+                    finally:
+                        conn_mk_chk.close()
                 if hook_delay_ms > 0:
                     time.sleep(hook_delay_ms / 1000.0)
 
@@ -279,8 +324,11 @@ def create_backup(
                 total_storage_bytes += sz
 
             manifest = {
-                "formatVersion": 2,
+                "formatVersion": 3 if mode == "full" else 2,
+                "backupMode": mode,
+                "sensitive": mode == "full",
                 "brand": "dx-wp",
+                "appVersion": APP_VERSION,
                 "createdAt": int(time.time()),
                 "gitCommit": git_head_short(),
                 "consistencyModel": "cross-process-flock-point-in-time",
@@ -298,6 +346,7 @@ def create_backup(
                 },
                 "files": manifest_files,
                 "totalStorageBytes": total_storage_bytes,
+                "masterKey": mk_meta,
             }
             manifest_path = staging / "manifest.json"
             manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -314,6 +363,11 @@ def create_backup(
             with tar_ctx as tf:
                 tf.add(manifest_path, arcname="manifest.json")
                 tf.add(staged_db, arcname="drive.sqlite3")
+                if staged_mk is not None and staged_mk.is_file():
+                    ti = tf.gettarinfo(str(staged_mk), arcname="secrets/master.key")
+                    ti.mode = 0o600
+                    with open(staged_mk, "rb") as mkf:
+                        tf.addfile(ti, mkf)
                 for _, arc_path, disk_path, _ in staged_entries:
                     tf.add(disk_path, arcname=arc_path)
 
@@ -324,9 +378,13 @@ def create_backup(
             os.chmod(tmp_archive, 0o600)
             os.replace(tmp_archive, out_file)
 
-            return {
+            res_out = {
                 "ok": True,
                 "output": str(out_file),
+                "backupMode": mode,
+                "includesMasterKey": mk_meta is not None,
+                "masterKeyId": mk_meta["keyId"] if mk_meta else None,
+                "sensitive": mode == "full",
                 "consistencyModel": "cross-process-flock-point-in-time",
                 "snapshotStrategy": manifest["snapshotStrategy"],
                 "compression": compression,
@@ -337,6 +395,9 @@ def create_backup(
                 "totalStorageBytes": total_storage_bytes,
                 "schemaUserVersion": user_version,
             }
+            if mode == "full":
+                res_out["sensitiveWarning"] = "完整迁移备份包含用户数据与内部加密主密钥（权限 0600），属高度敏感文件，请仅离线私密保管，切勿上传公共仓库或 Git。"
+            return res_out
         except BaseException:
             try:
                 if tmp_archive.exists():
@@ -396,7 +457,21 @@ def export_master_key(data_dir: str, output_path: str) -> dict:
     }
 
 
+def _apply_owner_from_dir(ref_dir: Path, path_obj: Path):
+    if os.name != "posix" or os.geteuid() != 0:
+        return
+    try:
+        st = ref_dir.stat()
+        if st.st_uid != 0 or st.st_gid != 0:
+            os.chown(str(path_obj), st.st_uid, st.st_gid)
+    except OSError:
+        pass
+
+
 def restore_backup(backup_path: str, target_dir: str, force: bool = False, master_key_file: str = None) -> dict:
+    sys.path.insert(0, str(REPO_ROOT))
+    from dxwp.keystore import decrypt_user_api_key, load_master_key, master_key_path
+
     archive = Path(backup_path).resolve()
     target = Path(target_dir).resolve()
     if not archive.is_file():
@@ -419,8 +494,15 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False, maste
         if not manifest_path.is_file():
             raise RuntimeError("备份包缺少 manifest.json")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        backup_mode = manifest.get("backupMode") or ("full" if manifest.get("masterKey") else "data")
 
+        # Space pre-check before copying into target_dir
         db_info = manifest.get("database") or {}
+        est_restore_bytes = int(db_info.get("size") or 0) + int(manifest.get("totalStorageBytes") or 0) + 4 * 1024 * 1024
+        avail_bytes = shutil.disk_usage(target).free
+        if avail_bytes < est_restore_bytes:
+            raise RuntimeError(f"恢复目标分区剩余空间不足: 可用 {avail_bytes} B, 预估需要 {est_restore_bytes} B")
+
         staged_db = staging / db_info.get("archivePath", "drive.sqlite3")
         if not staged_db.is_file():
             raise RuntimeError("备份包缺少 drive.sqlite3")
@@ -439,6 +521,73 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False, maste
             if actual_sha != item["sha256"]:
                 raise RuntimeError(f"实体文件 SHA256 校验失败: {item['archivePath']}")
 
+        # Validate SQLite integrity, check encrypted user keys, and validate master key ALL in staging BEFORE modifying target!
+        mk_meta = manifest.get("masterKey")
+        mk_bytes_to_write = None
+        mk_source = None
+        mk_key_id = None
+        verified_enc_keys = 0
+        has_enc_users = False
+
+        conn_stage = sqlite3.connect(str(staged_db))
+        conn_stage.row_factory = sqlite3.Row
+        try:
+            integ = [r[0] for r in conn_stage.execute("PRAGMA integrity_check").fetchall()]
+            if integ != ["ok"]:
+                raise RuntimeError(f"归档内数据库完整性校验失败: {integ}")
+            uv = conn_stage.execute("PRAGMA user_version").fetchone()[0]
+            ucols = {r["name"] for r in conn_stage.execute("PRAGMA table_info(users)").fetchall()}
+            enc_rows = []
+            if "api_key_encrypted" in ucols:
+                enc_rows = conn_stage.execute(
+                    "SELECT id, api_key_hash, api_key_encrypted, api_key_key_id FROM users WHERE api_key_encrypted IS NOT NULL AND api_key_encrypted != ''"
+                ).fetchall()
+                has_enc_users = len(enc_rows) > 0
+
+            # Resolve master key source (explicit external file overrides embedded; full mode auto-uses embedded!)
+            if master_key_file:
+                src_mk = Path(master_key_file).resolve()
+                if not src_mk.is_file():
+                    raise FileNotFoundError(f"指定的主密钥文件不存在: {src_mk}")
+                mk_bytes_to_write = src_mk.read_bytes()
+                mk_source = "external_file"
+            elif mk_meta:
+                emb_mk = staging / mk_meta.get("archivePath", "secrets/master.key")
+                if not emb_mk.is_file():
+                    raise RuntimeError("完整迁移归档缺少内部加密主密钥 secrets/master.key，已拒绝恢复")
+                if emb_mk.stat().st_size != int(mk_meta.get("size", -1)):
+                    raise RuntimeError("归档内加密主密钥大小校验失败，已拒绝恢复")
+                if sha256_file(emb_mk) != mk_meta.get("sha256"):
+                    raise RuntimeError("归档内加密主密钥 SHA256 校验失败，已拒绝恢复")
+                mk_bytes_to_write = emb_mk.read_bytes()
+                mk_source = "embedded"
+            elif backup_mode == "full" and has_enc_users:
+                raise RuntimeError("完整迁移归档声明为 full 模式且包含加密密钥，但缺少内部加密主密钥，已拒绝恢复")
+
+            if mk_bytes_to_write is not None:
+                # Stage master key into temporary verify dir and decrypt EVERY encrypted user key BEFORE touching target!
+                verify_dir = staging / "_mk_verify"
+                verify_sec = verify_dir / "secrets"
+                verify_sec.mkdir(mode=0o700, parents=True, exist_ok=True)
+                verify_mk = verify_sec / "master.key"
+                fd_v = os.open(str(verify_mk), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+                try:
+                    os.write(fd_v, mk_bytes_to_write)
+                    os.fsync(fd_v)
+                finally:
+                    os.close(fd_v)
+                raw_mk, mk_key_id = load_master_key(conn_stage, create_if_safe=False, data_dir=verify_dir)
+                if raw_mk is None:
+                    raise RuntimeError("主密钥格式无效或无法读取，已拒绝恢复")
+                if mk_source == "embedded" and mk_meta and mk_meta.get("keyId") and mk_key_id != mk_meta["keyId"]:
+                    raise RuntimeError(f"主密钥指纹不匹配: expected={mk_meta['keyId']} actual={mk_key_id}")
+                for er in enc_rows:
+                    decrypt_user_api_key(conn_stage, er["id"], er["api_key_hash"] or "", er["api_key_encrypted"], data_dir=verify_dir)
+                    verified_enc_keys += 1
+        finally:
+            conn_stage.close()
+
+        # All validations passed — now safely apply to target_dir!
         if force and target.exists():
             for child in list(target.iterdir()):
                 if child.is_dir():
@@ -450,14 +599,22 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False, maste
         target_uploads = target / "uploads"
         target_storage.mkdir(parents=True, exist_ok=True)
         target_uploads.mkdir(parents=True, exist_ok=True)
+        _apply_owner_from_dir(target, target_storage)
+        _apply_owner_from_dir(target, target_uploads)
         target_db = target / "drive.sqlite3"
         shutil.copy2(staged_db, target_db)
+        os.chmod(target_db, 0o600)
+        _apply_owner_from_dir(target, target_db)
         if storage_src.is_dir():
             for root, _, names in os.walk(storage_src):
                 rel_dir = Path(root).relative_to(storage_src)
-                (target_storage / rel_dir).mkdir(parents=True, exist_ok=True)
+                dst_sub = target_storage / rel_dir
+                dst_sub.mkdir(parents=True, exist_ok=True)
+                _apply_owner_from_dir(target, dst_sub)
                 for n in names:
-                    shutil.copy2(Path(root, n), target_storage / rel_dir / n)
+                    dst_f = dst_sub / n
+                    shutil.copy2(Path(root, n), dst_f)
+                    _apply_owner_from_dir(target, dst_f)
 
         conn = sqlite3.connect(str(target_db))
         conn.row_factory = sqlite3.Row
@@ -502,56 +659,32 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False, maste
         finally:
             conn.close()
 
-        # Optional independent master key restoration & decryption self-check
-        sys.path.insert(0, str(REPO_ROOT))
-        from dxwp.keystore import decrypt_user_api_key, key_fingerprint, load_master_key, master_key_path
-
         mk_restored = False
-        mk_key_id = None
-        verified_enc_keys = 0
-        has_enc_users = False
-        conn_mk = sqlite3.connect(str(target_db))
-        conn_mk.row_factory = sqlite3.Row
-        try:
-            ucols = {r["name"] for r in conn_mk.execute("PRAGMA table_info(users)").fetchall()}
-            enc_rows = []
-            if "api_key_encrypted" in ucols:
-                enc_rows = conn_mk.execute(
-                    "SELECT id, api_key_hash, api_key_encrypted, api_key_key_id FROM users WHERE api_key_encrypted IS NOT NULL AND api_key_encrypted != ''"
-                ).fetchall()
-                has_enc_users = len(enc_rows) > 0
-            if master_key_file:
-                src_mk = Path(master_key_file).resolve()
-                if not src_mk.is_file():
-                    raise FileNotFoundError(f"指定的主密钥文件不存在: {src_mk}")
-                dst_mk = master_key_path(data_dir=target)
-                dst_mk.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                os.chmod(dst_mk.parent, 0o700)
-                fd = os.open(str(dst_mk), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-                try:
-                    os.write(fd, src_mk.read_bytes())
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                os.chmod(dst_mk, 0o600)
-                raw_mk, mk_key_id = load_master_key(conn_mk, create_if_safe=False, data_dir=target)
-                if raw_mk is None:
-                    raise RuntimeError("恢复后的主密钥无法读取")
-                for er in enc_rows:
-                    decrypt_user_api_key(conn_mk, er["id"], er["api_key_hash"] or "", er["api_key_encrypted"], data_dir=target)
-                    verified_enc_keys += 1
-                mk_restored = True
-        finally:
-            conn_mk.close()
+        if mk_bytes_to_write is not None:
+            dst_mk = master_key_path(data_dir=target)
+            dst_mk.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(dst_mk.parent, 0o700)
+            _apply_owner_from_dir(target, dst_mk.parent)
+            fd = os.open(str(dst_mk), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, mk_bytes_to_write)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.chmod(dst_mk, 0o600)
+            _apply_owner_from_dir(target, dst_mk)
+            mk_restored = True
 
         return {
             "ok": True,
+            "backupMode": backup_mode,
             "targetDir": str(target),
             "restoredCounts": restored_counts,
             "verifiedFiles": len(manifest.get("files", [])),
             "schemaUserVersion": uv,
             "hasEncryptedUserKeys": has_enc_users,
             "masterKeyRestored": mk_restored,
+            "masterKeySource": mk_source,
             "masterKeyId": mk_key_id,
             "verifiedEncryptedKeys": verified_enc_keys,
         }
@@ -563,20 +696,21 @@ def main():
     parser = argparse.ArgumentParser(description="dx-wp 手动低资源业务备份与恢复工具（绝不启用自动定时备份）")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_bk = sub.add_parser("backup", help="创建带 SHA256 清单的一致性备份归档（硬链接流式，低资源）")
+    p_bk = sub.add_parser("backup", help="创建带 SHA256 清单的一致性备份归档（支持普通数据备份与完整迁移备份）")
     p_bk.add_argument("--data-dir", required=True, help="源数据目录（含 drive.sqlite3 和 storage/）")
     p_bk.add_argument("--output", required=True, help="输出归档文件路径（.tar.gz 或 .tar）")
+    p_bk.add_argument("--mode", default="data", choices=["data", "full"], help="备份模式：data（普通数据备份，不含主密钥）/ full（完整迁移备份，自动包含内部主密钥，0600 敏感文件）")
     p_bk.add_argument("--compression", default="fast", choices=["none", "fast", "default"], help="压缩模式：none（极低CPU）/ fast（默认，1级）/ default（6级）")
     p_bk.add_argument("--lock-timeout", type=float, default=30.0, help="等待写锁超时秒数（默认 30）")
     p_bk.add_argument("--no-low-priority", action="store_true", help="禁用 nice(10) 低优先级调度")
 
-    p_rs = sub.add_parser("restore", help="校验 SHA256 并安全恢复至目标数据目录")
-    p_rs.add_argument("--backup", required=True, help="备份归档路径（自动识别 .tar / .tar.gz）")
+    p_rs = sub.add_parser("restore", help="校验 SHA256 并安全恢复至目标数据目录（完整迁移备份自动恢复内部主密钥）")
+    p_rs.add_argument("--backup", "--archive", dest="backup", required=True, help="备份归档路径（自动识别普通备份或完整迁移备份）")
     p_rs.add_argument("--target-dir", required=True, help="恢复目标目录（默认必须为空目录）")
-    p_rs.add_argument("--master-key-file", default=None, help="可选：独立主密钥备份文件路径（用于同步恢复可查看密钥能力）")
+    p_rs.add_argument("--master-key-file", default=None, help="可选：独立主密钥备份文件路径（仅旧版普通数据备份需要；full 完整迁移备份无需提供）")
     p_rs.add_argument("--force", action="store_true", help="允许清空并覆盖非空目标目录（高风险，需确认已停服）")
 
-    p_mk = sub.add_parser("export-master-key", help="单独导出受限 0600 加密主密钥恢复材料（与常规备份分离）")
+    p_mk = sub.add_parser("export-master-key", help="单独导出受限 0600 加密主密钥恢复材料（供旧版 data 模式备份单独保管）")
     p_mk.add_argument("--data-dir", required=True, help="源数据目录")
     p_mk.add_argument("--output", required=True, help="主密钥备份输出路径（不得位于数据目录内）")
 
@@ -588,6 +722,7 @@ def main():
             lock_timeout=args.lock_timeout,
             compression=args.compression,
             low_priority=not args.no_low_priority,
+            mode=args.mode,
         )
     elif args.cmd == "export-master-key":
         res = export_master_key(args.data_dir, args.output)
