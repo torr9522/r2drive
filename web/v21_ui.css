@@ -121,3 +121,18 @@ button.mobile-create-user{display:none}
   .manage-banner-actions button{height:auto;min-height:34px;padding:6px 10px;white-space:nowrap;flex:1 1 auto;justify-content:center}
   .drive-toolbar .crumbs,.image-toolbar .crumbs{flex-wrap:wrap;overflow-x:visible;row-gap:4px}
 }
+
+/* v2.1.0-rc.4 AI onboarding popover menu & pure-key ENV button */
+.users-table-wrap{overflow:visible}
+.ai-menu-wrap{position:relative;display:inline-flex}
+.ai-menu-popover{display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:45;min-width:252px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:6px;box-shadow:0 12px 32px rgba(15,23,42,.14);flex-direction:column;gap:2px}
+.ai-menu-popover.open{display:flex}
+.ai-menu-popover button{width:100%;display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:0;border-radius:7px;background:transparent;color:var(--text);text-align:left;cursor:pointer;font-size:12px;font-weight:600;line-height:1.35}
+.ai-menu-popover button:hover{background:var(--soft)}
+.ai-menu-popover button.sensitive{color:#b45309}
+.ai-menu-popover button.sensitive:hover{background:#fffbeb}
+.ai-menu-popover button svg{width:15px;height:15px;flex:none;margin-top:2px}
+.ai-menu-popover button span{display:flex;flex-direction:column;gap:1px}
+.ai-menu-popover button small{font-size:11px;font-weight:500;color:var(--muted)}
+.ai-menu-sep{height:1px;background:var(--border);margin:4px 4px}
+.user-card-actions button.amber{color:#b45309;border-color:#fde68a;background:#fffbeb}

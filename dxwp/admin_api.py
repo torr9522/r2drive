@@ -56,6 +56,38 @@ def _key_decrypt_state(row, mk_info):
     return "available", True
 
 
+
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def safe_env_filename(username: str) -> str:
+    """Build a safe single-segment <username>.env filename compatible with Windows & Linux (Unicode safe)."""
+    raw = str(username or "").strip()
+    # Replace Windows forbidden filename characters, slashes, and control characters
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw)
+    # Prevent path traversal and Windows trailing dot/space issues
+    cleaned = cleaned.replace("..", "_").strip(" .\t")
+    if not cleaned:
+        cleaned = "user"
+    if len(cleaned) > 64:
+        cleaned = cleaned[:64].rstrip(" .") or "user"
+    if cleaned.upper() in _WIN_RESERVED_NAMES:
+        cleaned = f"user-{cleaned}"
+    return f"{cleaned}.env"
+
+
+def _ascii_fallback_env_filename(env_filename: str) -> str:
+    stem = env_filename[:-4] if env_filename.endswith(".env") else env_filename
+    asc = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip(" ._-")
+    if not asc or asc.upper() in _WIN_RESERVED_NAMES:
+        asc = "dxwp-key"
+    return f"{asc}.env"
+
+
 def _admin_user_dto(conn, row, mk_info=None):
     summary = user_storage_summary(conn, row["id"], row["quota_bytes"])
     if mk_info is None:
@@ -81,6 +113,7 @@ def _admin_user_dto(conn, row, mk_info=None):
         "canViewKey": can_view,
         "keyDecryptState": dec_state,
         "apiKeyPrefix": row["api_key_prefix"] or "",
+        "envFilename": safe_env_filename(row["username"]) if row["role"] != "admin" else None,
         "keyVersion": int(row["key_version"] or 1),
         "createdAt": int(row["created_at"]),
         "lastUsedAt": row["last_used_at"],
@@ -121,7 +154,7 @@ def handle_admin_api(handler, auth_user, path, parsed):
     # POST /api/admin/users (create ordinary user with role='user' + auto-generated 256-bit API key)
     if handler.command == "POST" and path == "/api/admin/users":
         body = handler.read_json()
-        username = clean_name(body.get("username"), "用户名", 2, 48)
+        username = clean_name(body.get("username"), "用户名", 1, 48)
         note = str(body.get("note") or "").strip()[:200]
         quota_bytes = _parse_quota(body.get("quotaBytes"))
         expires_at = _parse_expires_at(body.get("expiresAt"))
@@ -199,6 +232,8 @@ def handle_admin_api(handler, auth_user, path, parsed):
                 "apiKey": raw_key,
                 "apiKeyPrefix": target["api_key_prefix"] or "",
                 "siteUrl": origin,
+                "apiRootUrl": f"{origin}/api/v1/",
+                "envFilename": safe_env_filename(target["username"]),
                 "configText": cfg_text,
             },
             headers={
@@ -206,6 +241,32 @@ def handle_admin_api(handler, auth_user, path, parsed):
                 "Pragma": "no-cache",
                 "X-Robots-Tag": "noindex",
             },
+        )
+
+    m_key_env = re.match(r"^/api/admin/users/([^/]+)/key\.env$", path)
+    if m_key_env and handler.command in ("GET", "HEAD"):
+        uid = urllib.parse.unquote(m_key_env.group(1))
+        with db() as conn:
+            target = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            if not target:
+                raise HttpError(404, "用户不存在", code="USER_NOT_FOUND")
+            if target["role"] == "admin":
+                raise HttpError(400, "管理员使用账号密码登录，无普通用户访问密钥", code="ADMIN_KEY_UNSUPPORTED")
+            enc_val = target["api_key_encrypted"] if "api_key_encrypted" in target.keys() else None
+            raw_key = decrypt_user_api_key(conn, target["id"], target["api_key_hash"] or "", enc_val or "")
+        env_name = safe_env_filename(target["username"])
+        asc_name = _ascii_fallback_env_filename(env_name)
+        encoded_utf8 = urllib.parse.quote(env_name, safe="")
+        cd = f'attachment; filename="{asc_name}"; filename*=UTF-8\'\'{encoded_utf8}'
+        return handler.send_bytes(
+            raw_key.encode("utf-8"),
+            "text/plain; charset=utf-8",
+            "no-store, no-cache, must-revalidate",
+            headers=[
+                ("Content-Disposition", cd),
+                ("Pragma", "no-cache"),
+                ("X-Robots-Tag", "noindex"),
+            ],
         )
 
     m_backfill = re.match(r"^/api/admin/users/([^/]+)/backfill-key$", path)
@@ -314,7 +375,7 @@ def handle_admin_api(handler, auth_user, path, parsed):
 
             new_name = target["username"]
             if "username" in body and body["username"] is not None:
-                cand = clean_name(body.get("username"), "用户名", 2, 48)
+                cand = clean_name(body.get("username"), "用户名", 1, 48)
                 if cand.lower() != target["username"].lower():
                     dup = conn.execute("SELECT 1 FROM users WHERE LOWER(username) = LOWER(?) AND id != ?", (cand, uid)).fetchone()
                     if dup:

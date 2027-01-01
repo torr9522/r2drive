@@ -1254,54 +1254,146 @@
   };
 
   // === ADMIN USER MANAGEMENT VIEW & MODALS ===
-  function buildAiPrompt(user) {
-    const origin = location.origin;
-    const uname = user?.username || "<用户名>";
+  function safeEnvFilenameForUser(user) {
+    if (user && user.envFilename) return user.envFilename;
+    const raw = String(user?.username || "user").trim();
+    const cleaned = raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/^[.\s]+|[.\s]+$/g, "");
+    const base = cleaned || "user";
+    return `${/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(base) ? `user-${base}` : base}.env`;
+  }
+
+  function apiV1RootUrl() {
+    return `${location.origin}/api/v1/`;
+  }
+
+  function buildAiPromptWithKey(apiKey) {
     return [
-      `请将本项目需要归档保存的文件通过 dx-wp 官方命令行客户端上传到我的私人网盘：`,
+      `私人网盘 dx-wp`,
       ``,
-      `1. 网盘地址：${origin}`,
-      `2. API 版本：v1（${origin}/api/v1/）`,
-      `3. 目标用户：${uname}`,
-      `4. 客户端获取（当前候选测试版可直接执行，正式发布后可改为对应 GitHub Release）：`,
-      `   mkdir -p ~/.local/bin && curl -fsSL "${origin}/assets/dxwp.py" -o ~/.local/bin/dxwp && chmod +x ~/.local/bin/dxwp`,
-      `5. 密钥配置文件位置：~/.config/dxwp/config.env（Linux 请设置 chmod 600）`,
-      `6. 配置文件格式（请由管理员单独提供密钥填入，切勿输出完整密钥）：`,
-      `   DXWP_URL=${origin}`,
-      `   DXWP_API_KEY=<在此填入管理员单独提供的访问密钥>`,
-      `7. 登录与空间校验命令：`,
-      `   ~/.local/bin/dxwp whoami --json`,
-      `   ~/.local/bin/dxwp status --json`,
-      `8. 自动建目录并上传源码包命令（默认私密、自动分片断点续传并双向 SHA256 核验）：`,
-      `   ~/.local/bin/dxwp upload ./project-backup.tar.gz --dir "/项目备份/<项目名>/$(date +%F)" --json`,
-      `   （也可先运行 ~/.local/bin/dxwp mkdir "/项目备份/<项目名>/$(date +%F)"）`,
-      `9. 中断后续传命令：`,
-      `   ~/.local/bin/dxwp resume --json`,
-      `10. 独立复核服务端实盘 SHA256 命令：`,
-      `   ~/.local/bin/dxwp verify <file-id> --local ./project-backup.tar.gz --json`,
-      `11. 上传完成后请按以下格式向我汇报：`,
-      `   - 项目名称、网盘目标路径、文件 ID、文件名`,
-      `   - 源文件大小与服务端大小`,
-      `   - 本地 SHA256 与服务端 SHA256 及校验结论`,
-      `   - 上传耗时、平均速度、重试次数、是否触发断点续传`,
-      `12. 安全红线：`,
-      `   - 绝对禁止在终端日志、代码、Git 或汇报中输出完整 DXWP_API_KEY；`,
-      `   - 打包前必须排查并排除服务器密码、SSH 私钥、GitHub Token、生产数据库等敏感文件；`,
-      `   - 禁止默认删除本地原始备份文件。`,
+      `API：${apiV1RootUrl()}`,
+      `KEY：${apiKey}`,
+      ``,
+      `API 地址同时也是网盘操作文档入口，请先通过 GET 请求读取文档，了解接口使用方式，再根据我的要求执行操作。`,
+      ``,
+      `如果提供的是 .env 密钥文件，文件内没有变量名，只有一行原始 Key，直接读取文件内容即可。`,
+      ``,
+      `禁止在回复和日志中泄露密钥。`,
+      ``,
+      `下面是我的要求：`,
+      ``,
     ].join("\n");
   }
 
-  window.copyAiPromptForUser = async function copyAiPromptForUser(userId) {
-    const u = S.adminUsers.find((x) => x.id === userId) || S.keyRevealModal?.user;
-    if (!u) return;
-    const text = buildAiPrompt(u);
+  function buildAiPromptEnvMode(user) {
+    const envName = safeEnvFilenameForUser(user);
+    return [
+      `私人网盘 dx-wp`,
+      ``,
+      `API：${apiV1RootUrl()}`,
+      `密钥文件：${envName}`,
+      ``,
+      `API 地址同时也是网盘操作文档入口，请先通过 GET 请求读取文档，了解接口使用方式，再根据我的要求执行操作。`,
+      ``,
+      `.env 密钥文件内没有任何变量名，只有一行原始 Key，直接读取文件内容即可，不需要解析变量。`,
+      ``,
+      `禁止在回复和日志中泄露密钥。`,
+      ``,
+      `下面是我的要求：`,
+      ``,
+    ].join("\n");
+  }
+
+  window.copyApiRootUrl = async function copyApiRootUrl() {
+    closeAiMenus();
     try {
-      await writeClipboard(text);
-      toast(`已复制「${u.username}」的 AI 使用说明（不含完整密钥）`);
+      await writeClipboard(apiV1RootUrl());
+      toast("已复制 API 根地址（同时作为操作文档入口）");
     } catch {
       toast("剪贴板写入失败，请手动复制", true);
     }
   };
+
+  window.copyAiPromptEnvMode = async function copyAiPromptEnvMode(userId) {
+    closeAiMenus();
+    const u = S.adminUsers.find((x) => x.id === userId) || S.keyRevealModal?.user;
+    if (!u) return;
+    try {
+      await writeClipboard(buildAiPromptEnvMode(u));
+      toast(`已复制「${u.username}」的 AI 接入信息（ENV 文件模式，不含密钥）`);
+    } catch {
+      toast("剪贴板写入失败，请手动复制", true);
+    }
+  };
+
+  window.copyAiPromptWithKey = async function copyAiPromptWithKey(userId) {
+    closeAiMenus();
+    const u = S.adminUsers.find((x) => x.id === userId) || S.keyRevealModal?.user;
+    try {
+      const cached =
+        (S.keyRevealModal && S.keyRevealModal.user?.id === userId ? S.keyRevealModal.apiKey : null) ||
+        _revealedKeys.get(userId);
+      const keyVal = cached || (await fetchUserKeyOnDemand(userId)).apiKey;
+      await writeClipboard(buildAiPromptWithKey(keyVal));
+      toast(`已复制「${u?.username || "用户"}」的 AI 接入信息（含敏感 Key，请妥善保管）`);
+    } catch (err) {
+      toast(err.message || "复制 AI 接入信息失败", true);
+    }
+  };
+
+  // Backwards-compatible alias pointing to safe secret-free ENV prompt
+  window.copyAiPromptForUser = function copyAiPromptForUser(userId) {
+    return window.copyAiPromptEnvMode(userId);
+  };
+
+  window.downloadUserKeyEnv = async function downloadUserKeyEnv(userId) {
+    closeAiMenus();
+    const u = S.adminUsers.find((x) => x.id === userId) || S.keyRevealModal?.user;
+    const fallbackName = safeEnvFilenameForUser(u);
+    try {
+      const resp = await fetch(`/api/admin/users/${enc(userId)}/key.env`, { credentials: "same-origin", cache: "no-store" });
+      if (!resp.ok) {
+        const txt = await resp.text();
+        throw new Error(parseErr(txt));
+      }
+      const blob = await resp.blob();
+      let filename = fallbackName;
+      const cd = resp.headers.get("Content-Disposition") || "";
+      const mUtf8 = cd.match(/filename\*=UTF-8''([^;]+)/i);
+      if (mUtf8) {
+        try {
+          filename = decodeURIComponent(mUtf8[1].trim());
+        } catch {}
+      } else {
+        const mAsc = cd.match(/filename="([^"]+)"/i);
+        if (mAsc) filename = mAsc[1];
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`已下载纯密钥文件「${filename}」（含敏感登录凭据，请妥善保管）`);
+    } catch (err) {
+      toast(err.message || "下载 ENV 密钥文件失败", true);
+    }
+  };
+
+  function closeAiMenus() {
+    document.querySelectorAll(".ai-menu-popover.open").forEach((el) => el.classList.remove("open"));
+  }
+  window.toggleAiMenu = function toggleAiMenu(userId, ev) {
+    if (ev) ev.stopPropagation();
+    const target = document.querySelector(`.ai-menu-popover[data-ai-menu="${CSS.escape(userId)}"]`);
+    const wasOpen = Boolean(target && target.classList.contains("open"));
+    closeAiMenus();
+    if (target && !wasOpen) target.classList.add("open");
+  };
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".ai-menu-wrap")) closeAiMenus();
+  });
 
   window.copyPlainText = async function copyPlainText(text, okMsg) {
     try {
@@ -1315,17 +1407,18 @@
   window.downloadKeyConfig = function downloadKeyConfig() {
     const m = S.keyRevealModal;
     if (!m) return;
-    const content = `# dx-wp client credentials (${m.user.username})\nDXWP_URL=${location.origin}\nDXWP_API_KEY=${m.apiKey}\n`;
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    if (m.user?.id) return window.downloadUserKeyEnv(m.user.id);
+    const filename = safeEnvFilenameForUser(m.user);
+    const blob = new Blob([m.apiKey], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `dxwp-${m.user.username}.env`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    toast("已下载凭据配置文件，请妥善保管");
+    toast(`已下载纯密钥文件「${filename}」（含敏感登录凭据，请妥善保管）`);
   };
 
   window.openCreateUserModal = function openCreateUserModal() {
@@ -1464,10 +1557,11 @@
   };
 
   window.copyUserFullConfig = async function copyUserFullConfig(userId) {
+    closeAiMenus();
     try {
       const data = await fetchUserKeyOnDemand(userId);
       await writeClipboard(data.configText || `DXWP_URL=${location.origin}\nDXWP_API_KEY=${data.apiKey}\n`);
-      toast("已复制完整配置（包含敏感密钥，请妥善保管）");
+      toast("已复制 CLI 完整配置（包含敏感密钥，请妥善保管）");
     } catch (err) {
       toast(err.message || "复制完整配置失败", true);
     }
@@ -1569,13 +1663,15 @@
     const m = S.userModal;
     if (!m) return "";
     const title = m.mode === "create" ? "新建普通用户" : `编辑用户：${m.username}`;
-    return `<div class="modal-backdrop" onclick="if(event.target===this)closeUserModal()"><form class="modal" id="userFormModal">${modalHeader(title, "closeUserModal()")}${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ""}<label><span>用户名称</span><input id="umUsername" value="${esc(m.username)}" minlength="2" maxlength="48" placeholder="例如 AI-188" required></label><label><span>备注（可选）</span><input id="umNote" value="${esc(m.note)}" maxlength="200" placeholder="例如 188 开发机源码归档"></label><label><span>空间限制（留空为不限）</span><span class="field-row"><input id="umQuotaVal" type="number" min="0" step="any" placeholder="不限" value="${esc(m.quotaVal)}"><select id="umQuotaUnit"><option value="GB" ${m.quotaUnit === "GB" ? "selected" : ""}>GB</option><option value="MB" ${m.quotaUnit === "MB" ? "selected" : ""}>MB</option></select></span></label><label><span>有效期截止日期（留空为永久）</span><input id="umExpiresDate" type="date" value="${esc(m.expiresDate)}"></label>${m.role !== "admin" ? `<label class="check-row"><input id="umEnabled" type="checkbox" ${!m.disabled ? "checked" : ""}><span>启用该用户（允许密钥登录与 API 上传）</span></label>` : `<input id="umEnabled" type="checkbox" checked hidden>`}<div class="modal-actions"><button type="button" class="secondary" onclick="closeUserModal()">取消</button><button type="submit" class="primary">${m.mode === "create" ? "创建并生成密钥" : "保存修改"}</button></div></form></div>`;
+    return `<div class="modal-backdrop" onclick="if(event.target===this)closeUserModal()"><form class="modal" id="userFormModal">${modalHeader(title, "closeUserModal()")}${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ""}<label><span>用户名称</span><input id="umUsername" value="${esc(m.username)}" minlength="1" maxlength="48" placeholder="例如 a 或 demo-ai" required></label><label><span>备注（可选）</span><input id="umNote" value="${esc(m.note)}" maxlength="200" placeholder="例如 188 开发机源码归档"></label><label><span>空间限制（留空为不限）</span><span class="field-row"><input id="umQuotaVal" type="number" min="0" step="any" placeholder="不限" value="${esc(m.quotaVal)}"><select id="umQuotaUnit"><option value="GB" ${m.quotaUnit === "GB" ? "selected" : ""}>GB</option><option value="MB" ${m.quotaUnit === "MB" ? "selected" : ""}>MB</option></select></span></label><label><span>有效期截止日期（留空为永久）</span><input id="umExpiresDate" type="date" value="${esc(m.expiresDate)}"></label>${m.role !== "admin" ? `<label class="check-row"><input id="umEnabled" type="checkbox" ${!m.disabled ? "checked" : ""}><span>启用该用户（允许密钥登录与 API 上传）</span></label>` : `<input id="umEnabled" type="checkbox" checked hidden>`}<div class="modal-actions"><button type="button" class="secondary" onclick="closeUserModal()">取消</button><button type="submit" class="primary">${m.mode === "create" ? "创建并生成密钥" : "保存修改"}</button></div></form></div>`;
   }
 
   function keyRevealModalHtml() {
     const m = S.keyRevealModal;
     if (!m) return "";
-    return `<div class="modal-backdrop" onclick="if(event.target===this)closeKeyRevealModal()"><div class="modal" id="keyRevealModal">${modalHeader(m.title, "closeKeyRevealModal()")}<p>用户：<b>${esc(m.user.username)}</b>（角色：普通用户）</p><div class="key-warn">访问密钥已使用服务器主密钥加密保存，后续可随时在「用户管理」中查看或复制。完整配置包含敏感凭据，请妥善保管；「AI 使用说明」默认不含完整密钥。</div><div class="key-box" id="revealedApiKey">${esc(m.apiKey)}</div><div class="key-btn-grid"><button type="button" class="primary" onclick="copyPlainText(S.keyRevealModal.apiKey,'已复制完整访问密钥')">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="secondary" onclick="copyModalFullConfig()">${svgIcon("fileCode")}<span>复制完整配置（含密钥）</span></button><button type="button" class="secondary" onclick="downloadKeyConfig()">${svgIcon("download")}<span>下载凭据配置</span></button><button type="button" class="secondary" onclick="copyAiPromptForUser('${esc(m.user.id)}')">${svgIcon("terminal")}<span>复制 AI 使用说明</span></button></div><div class="modal-actions"><button type="button" class="secondary" onclick="closeKeyRevealModal()">关闭</button></div></div></div>`;
+    const envName = safeEnvFilenameForUser(m.user);
+    const uid = esc(m.user.id);
+    return `<div class="modal-backdrop" onclick="if(event.target===this)closeKeyRevealModal()"><div class="modal" id="keyRevealModal">${modalHeader(m.title, "closeKeyRevealModal()")}<p>用户：<b>${esc(m.user.username)}</b>（角色：普通用户）</p><div class="key-warn">访问密钥已加密保存，后续可随时在「用户管理」中查看、复制或下载纯密钥文件 <code>${esc(envName)}</code>（文件内仅含一行原始 Key，含敏感凭据请妥善保管）。</div><div class="key-box" id="revealedApiKey">${esc(m.apiKey)}</div><div class="key-btn-grid"><button type="button" class="primary" onclick="copyPlainText(S.keyRevealModal.apiKey,'已复制完整访问密钥')">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="secondary" onclick="downloadUserKeyEnv('${uid}')" title="下载纯密钥文件（含敏感登录凭据）">${svgIcon("download")}<span>下载 ${esc(envName)}</span></button><button type="button" class="secondary" onclick="copyAiPromptWithKey('${uid}')" title="包含敏感密钥">${svgIcon("terminal")}<span>AI 接入（含 Key）</span></button><button type="button" class="secondary" onclick="copyAiPromptEnvMode('${uid}')" title="不含明文密钥">${svgIcon("fileCode")}<span>AI 接入（ENV 文件）</span></button><button type="button" class="secondary" onclick="copyModalFullConfig()" title="旧版 CLI 配置文件格式（含密钥）">${svgIcon("fileCode")}<span>复制 CLI 配置</span></button><button type="button" class="secondary" onclick="copyApiRootUrl()">${svgIcon("link")}<span>复制 API 地址</span></button></div><div class="modal-actions"><button type="button" class="secondary" onclick="closeKeyRevealModal()">关闭</button></div></div></div>`;
   }
 
   function resetKeyModalHtml() {
@@ -1593,20 +1689,21 @@
   function userKeyStripHtml(u, compact = false) {
     if (u.role === "admin" || !u.hasApiKey) return "";
     const id = esc(u.id);
+    const envName = safeEnvFilenameForUser(u);
     if (u.canViewKey) {
       const revealed = _revealedKeys.get(u.id);
       const masked = `${u.apiKeyPrefix || "dxwp_sk_"}••••••••`;
       return `<div class="user-key-strip" data-key-strip="${id}">
         <code class="user-key-code ${revealed ? "revealed" : ""}" data-key-display="${id}">${esc(revealed || masked)}</code>
         <button type="button" class="key-mini-btn" onclick="toggleRevealUserKey('${id}')" title="${revealed ? "隐藏密钥" : "查看密钥"}" aria-label="${revealed ? "隐藏密钥" : "查看密钥"}">${svgIcon(revealed ? "eyeOff" : "eye")}<span>${revealed ? "隐藏" : "查看"}</span></button>
-        ${compact ? "" : `<button type="button" class="key-mini-btn blue" onclick="copyUserApiKey('${id}')" title="直接复制当前完整密钥">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="key-mini-btn amber" onclick="copyUserFullConfig('${id}')" title="复制完整配置（含敏感密钥，可直接写入 config.env）">${svgIcon("fileCode")}<span>复制配置</span></button>`}
+        ${compact ? "" : `<button type="button" class="key-mini-btn blue" onclick="copyUserApiKey('${id}')" title="直接复制当前有效完整密钥">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="key-mini-btn amber" onclick="downloadUserKeyEnv('${id}')" title="下载纯密钥文件 ${esc(envName)}（含敏感登录凭据，仅含一行原始 Key）" aria-label="下载 ENV">${svgIcon("download")}<span>ENV</span></button>`}
       </div>`;
     }
     if (u.keyDecryptState === "legacy_unencrypted") {
-      return `<div class="user-key-strip"><span class="key-legacy-tag" title="该历史密钥仅存校验摘要，可继续登录和 API 使用；如需随时查看请补录原密钥或重置密钥">历史摘要密钥（暂不可查看，可补录或重置）</span></div>`;
+      return `<div class="user-key-strip"><span class="key-legacy-tag" title="该历史密钥仅存校验摘要，可继续登录和 API 使用；如需随时查看或下载 ENV 请补录原密钥或重置密钥">历史摘要密钥（暂不可查看/下载，可补录或重置）</span></div>`;
     }
     if (u.keyDecryptState === "master_key_missing" || u.keyDecryptState === "master_key_mismatch") {
-      return `<div class="user-key-strip"><span class="key-warn-tag" title="普通 API 摘要认证仍正常可用，但查看功能需先恢复正确的服务器加密主密钥">主密钥缺失/不匹配（查看不可用）</span></div>`;
+      return `<div class="user-key-strip"><span class="key-warn-tag" title="普通 API 摘要认证仍正常可用，但查看与下载 ENV 需先恢复正确的服务器加密主密钥">主密钥缺失/不匹配（查看不可用）</span></div>`;
     }
     return "";
   }
@@ -1614,9 +1711,16 @@
   function userRowHtml(u) {
     const isAdminRow = u.role === "admin";
     const id = esc(u.id);
+    const envName = safeEnvFilenameForUser(u);
     const quotaText = u.quotaBytes == null ? "不限" : fmtSize(u.quotaBytes);
     const expText = u.expiresAt ? fmtDate(u.expiresAt).slice(0, 10) : "永久";
     const lastText = u.lastUsedAt ? fmtDate(u.lastUsedAt) : "尚未使用";
+    const aiMenu = `<span class="ai-menu-wrap"><button type="button" class="act-btn blue" data-ai-menu-btn="${id}" onclick="toggleAiMenu('${id}', event)" title="复制极简 AI 接入信息或 API 地址">${svgIcon("terminal")}<span>AI接入</span></button><div class="ai-menu-popover" data-ai-menu="${id}" role="menu">
+      <button type="button" role="menuitem" onclick="copyAiPromptEnvMode('${id}')">${svgIcon("fileCode")}<span>复制 AI 接入（ENV 文件 · 不含密钥）<small>引用 ${esc(envName)}</small></span></button>
+      ${u.canViewKey ? `<button type="button" role="menuitem" class="sensitive" onclick="copyAiPromptWithKey('${id}')">${svgIcon("key")}<span>复制 AI 接入（含 Key · 敏感）<small>直接粘贴当前有效密钥</small></span></button>` : ""}
+      <button type="button" role="menuitem" onclick="copyApiRootUrl()">${svgIcon("link")}<span>复制 API 根地址<small>同时作为公开操作文档入口</small></span></button>
+      ${u.canViewKey ? `<div class="ai-menu-sep"></div><button type="button" role="menuitem" onclick="copyUserFullConfig('${id}')">${svgIcon("copy")}<span>复制 CLI 完整配置（含密钥）<small>DXWP_URL + DXWP_API_KEY 格式</small></span></button>` : ""}
+    </div></span>`;
     return `<tr data-user-id="${id}">
       <td><div class="user-cell-name"><div><b>${esc(u.username)}</b><span class="role-tag ${isAdminRow ? "" : "user"}">${isAdminRow ? "管理员" : "普通用户"}</span></div><small title="${esc(u.note)}">${esc(u.note || (isAdminRow ? "系统管理员" : "普通用户"))}</small>${userKeyStripHtml(u, false)}</div></td>
       <td>${u.fileCount}</td>
@@ -1625,7 +1729,7 @@
       <td>${expText}</td>
       <td>${statusBadgeHtml(u.status)}</td>
       <td><div class="user-actions">
-        ${!isAdminRow ? `<button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','drive')" title="进入该用户网盘">${svgIcon("drive")}<span>网盘</span></button><button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','imageHost')" title="进入该用户图床">${svgIcon("image")}<span>图床</span></button><span class="act-sep"></span><button type="button" class="act-btn blue" onclick="copyAiPromptForUser('${id}')" title="复制 AI 使用说明（不含完整密钥）">${svgIcon("terminal")}<span>AI说明</span></button><span class="act-sep"></span><button type="button" class="act-btn icon-only" onclick="openEditUserModal('${id}')" title="编辑用户" aria-label="编辑用户">${svgIcon("rename")}</button><button type="button" class="act-btn icon-only" onclick="openResetKeyModal('${id}')" title="重置密钥（需二次确认）" aria-label="重置密钥">${svgIcon("key")}</button><button type="button" class="act-btn" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})" title="${u.disabled ? "启用用户" : "禁用用户"}">${u.disabled ? "启用" : "禁用"}</button><span class="act-sep"></span><button type="button" class="act-btn icon-only danger" onclick="openDeleteUserModal('${id}')" title="删除用户" aria-label="删除用户">${svgIcon("delete")}</button>` : `<button type="button" class="act-btn" onclick="goDrive()">进入我的网盘</button>`}
+        ${!isAdminRow ? `<button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','drive')" title="进入该用户网盘">${svgIcon("drive")}<span>网盘</span></button><button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','imageHost')" title="进入该用户图床">${svgIcon("image")}<span>图床</span></button><span class="act-sep"></span>${aiMenu}<span class="act-sep"></span><button type="button" class="act-btn icon-only" onclick="openEditUserModal('${id}')" title="编辑用户" aria-label="编辑用户">${svgIcon("rename")}</button><button type="button" class="act-btn icon-only" onclick="openResetKeyModal('${id}')" title="重置密钥（需二次确认）" aria-label="重置密钥">${svgIcon("key")}</button><button type="button" class="act-btn" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})" title="${u.disabled ? "启用用户" : "禁用用户"}">${u.disabled ? "启用" : "禁用"}</button><span class="act-sep"></span><button type="button" class="act-btn icon-only danger" onclick="openDeleteUserModal('${id}')" title="删除用户" aria-label="删除用户">${svgIcon("delete")}</button>` : `<button type="button" class="act-btn" onclick="goDrive()">进入我的网盘</button>`}
       </div></td>
     </tr>`;
   }
@@ -1639,6 +1743,7 @@
   function userCardHtml(u) {
     const isAdminRow = u.role === "admin";
     const id = esc(u.id);
+    const envName = safeEnvFilenameForUser(u);
     const quotaText = u.quotaBytes == null ? "不限" : fmtSize(u.quotaBytes);
     const expText = u.expiresAt ? fmtDate(u.expiresAt).slice(0, 10) : "永久";
     return `<article class="user-card" data-user-id="${id}">
@@ -1655,8 +1760,10 @@
       </div>
       ${!isAdminRow ? `<div class="user-card-actions">
         <button type="button" class="blue" onclick="enterManagedUser('${id}','drive')">进入网盘</button>
-        ${u.canViewKey ? `<button type="button" class="blue" onclick="copyUserApiKey('${id}')">复制密钥</button><button type="button" onclick="copyUserFullConfig('${id}')" title="包含敏感密钥">复制配置(含密钥)</button>` : ""}
-        <button type="button" class="blue" onclick="copyAiPromptForUser('${id}')">复制 AI 说明</button>
+        ${u.canViewKey ? `<button type="button" class="blue" onclick="copyUserApiKey('${id}')">复制密钥</button><button type="button" class="amber" onclick="downloadUserKeyEnv('${id}')" title="含敏感凭据，纯密钥文件 ${esc(envName)}">下载 ENV</button>` : ""}
+        <button type="button" class="blue" onclick="copyAiPromptEnvMode('${id}')">AI接入(ENV)</button>
+        ${u.canViewKey ? `<button type="button" class="amber" onclick="copyAiPromptWithKey('${id}')" title="包含敏感密钥">AI接入(含Key)</button>` : ""}
+        <button type="button" onclick="copyApiRootUrl()">复制 API</button>
         <button type="button" onclick="openEditUserModal('${id}')">编辑</button>
         <button type="button" onclick="openResetKeyModal('${id}')">重置密钥</button>
         <button type="button" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})">${u.disabled ? "启用" : "禁用"}</button>
@@ -1692,6 +1799,7 @@
     if (form) form.onsubmit = submitUserModal;
     document.onkeydown = (e) => {
       if (e.key !== "Escape") return;
+      if (document.querySelector(".ai-menu-popover.open")) return closeAiMenus();
       if (document.querySelector(".mobile-drawer.open")) return closeDrawer();
       if (S.resetKeyModal) closeResetKeyModal();
       else if (S.userDeleteModal) closeDeleteUserModal();
