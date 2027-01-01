@@ -282,6 +282,8 @@ def create_backup(
 
             with open(tmp_archive, "rb") as f:
                 os.fsync(f.fileno())
+            if os.environ.get("DXWP_BACKUP_SIMULATE_ABORT") == "1":
+                raise RuntimeError("simulated mid-backup abort")
             os.chmod(tmp_archive, 0o600)
             os.replace(tmp_archive, out_file)
 

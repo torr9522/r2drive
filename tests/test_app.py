@@ -106,6 +106,16 @@ class R2DriveHttpTests(unittest.TestCase):
         )
         return status, headers, json.loads(payload)
 
+    def publish_file(self, file_id):
+        status, _, data = self.api("PATCH", f"/api/drive/files/{file_id}/public", {"isPublic": True})
+        self.assertEqual(status, 200)
+        return data
+
+    def publish_folder(self, folder_id):
+        status, _, data = self.api("PATCH", f"/api/drive/folders/{folder_id}/public", {"isPublic": True})
+        self.assertEqual(status, 200)
+        return data
+
     def test_01_status_auth_and_secure_cookie(self):
         status, _, body = self.request("GET", "/api/me")
         self.assertEqual(status, 401)
@@ -126,6 +136,9 @@ class R2DriveHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(uploaded["folderId"], folder["id"])
 
+        self.assertFalse(uploaded["isPublic"])
+        self.assertIsNone(uploaded["publicUrl"])
+        uploaded = self.publish_file(uploaded["id"])
         public_path = url_path(uploaded["publicUrl"])
         status, headers, body = self.request("HEAD", public_path)
         self.assertEqual((status, body), (200, b""))
@@ -246,6 +259,7 @@ class R2DriveHttpTests(unittest.TestCase):
             "PATCH", f"/api/drive/folders/{folder['id']}/public", {"isPublic": True},
         )
         self.assertEqual(status, 200)
+        shared_file = self.publish_file(shared_file["id"])
         status, _, body = self.request("GET", url_path(shared["shareUrl"]))
         self.assertEqual(status, 200)
         folder_share_html = body.decode()
@@ -366,6 +380,8 @@ class R2DriveHttpTests(unittest.TestCase):
 
         _, _, before_files = self.api("GET", f"/api/drive/files?folderId={source['id']}")
         before = next(row for row in before_files if row["id"] == child_file["id"])
+        source = self.publish_folder(source["id"])
+        before = self.publish_file(before["id"])
         public_path = url_path(before["publicUrl"])
         status, _, payload = self.request("GET", public_path)
         self.assertEqual((status, payload), (200, b"child-1.txt"))
@@ -516,6 +532,7 @@ class R2DriveHttpTests(unittest.TestCase):
         self.assertEqual(self.api("POST", "/api/drive/folders", {"name": "   "})[0], 400)
         status, _, uploaded = self.upload("/api/upload", "gate-check.txt", b"hello", "text/plain")
         self.assertEqual(status, 200)
+        uploaded = self.publish_file(uploaded["id"])
         pub_path = url_path(uploaded["publicUrl"])
         self.assertEqual(self.request("GET", pub_path)[0], 200)
         self.assertEqual(self.request("HEAD", pub_path)[0], 200)
@@ -527,6 +544,8 @@ class R2DriveHttpTests(unittest.TestCase):
         content = b"share-idempotent-payload"
         status, _, uploaded = self.upload("/api/upload", "测试 #1 & 2.txt", content, "text/plain")
         self.assertEqual(status, 200)
+        self.assertFalse(uploaded["isPublic"])
+        uploaded = self.publish_file(uploaded["id"])
         orig_share = url_path(uploaded["shareUrl"])
         orig_pub = url_path(uploaded["publicUrl"])
 
@@ -580,6 +599,7 @@ class R2DriveHttpTests(unittest.TestCase):
 
         status, _, uploaded = self.upload("/api/upload", "archive_test.zip", b"PK\x03\x04fakezip", "application/zip")
         self.assertEqual(status, 200)
+        uploaded = self.publish_file(uploaded["id"])
         status, _, share_html = self.request("GET", url_path(uploaded["shareUrl"]))
         self.assertEqual(status, 200)
         decoded = share_html.decode()
@@ -645,6 +665,7 @@ class R2DriveHttpTests(unittest.TestCase):
         # 4. Share page has strict zero-script CSP and no-referrer
         status, _, f = self.upload("/api/upload", "csp-check.txt", b"hello-csp", "text/plain")
         self.assertEqual(status, 200)
+        f = self.publish_file(f["id"])
         status, sh_hdrs, _ = self.request("GET", url_path(f["shareUrl"]))
         self.assertEqual(status, 200)
         self.assertEqual(sh_hdrs.get("referrer-policy"), "no-referrer")
@@ -771,6 +792,7 @@ class R2DriveHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(f3["name"], "test (2).zip")
         # Original file content & share token untouched
+        f1 = self.publish_file(f1["id"])
         s_dl, _, orig_body = self.request("GET", url_path(f1["publicUrl"]))
         self.assertEqual(s_dl, 200)
         self.assertEqual(orig_body, b"orig-zip-1")
@@ -817,8 +839,8 @@ class R2DriveHttpTests(unittest.TestCase):
         with sqlite3.connect(db_path) as conn:
             uv = conn.execute("PRAGMA user_version").fetchone()[0]
             migs = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
-        self.assertEqual(uv, 4)
-        self.assertEqual(migs, [1, 2, 3, 4])
+        self.assertEqual(uv, 5)
+        self.assertEqual(migs, [1, 2, 3, 4, 5])
 
         # 2. Verify read-only audit detects synthetic anomalies without modifying DB
         with tempfile.TemporaryDirectory() as bad_dir:
@@ -940,6 +962,10 @@ class R2DriveHttpTests(unittest.TestCase):
                 # Set traffic limit & trigger 1 real download for stats
                 s_lm, _, _ = call_inst(18094, "PATCH", f"/api/drive/files/{f1['id']}", json.dumps({"downloadLimitBytes": 51200}).encode(), ah)
                 self.assertEqual(s_lm, 200)
+                _, _, r_d1p = call_inst(18094, "PATCH", f"/api/drive/folders/{d1['id']}/public", json.dumps({"isPublic": True}).encode(), ah)
+                d1 = json.loads(r_d1p)
+                _, _, r_f1p = call_inst(18094, "PATCH", f"/api/drive/files/{f1['id']}/public", json.dumps({"isPublic": True}).encode(), ah)
+                f1 = json.loads(r_f1p)
                 s_dl, _, dl_body = call_inst(18094, "GET", url_path(f1["publicUrl"]))
                 self.assertEqual(s_dl, 200)
                 self.assertEqual(dl_body, f1_bytes)
@@ -1134,6 +1160,8 @@ class R2DriveHttpTests(unittest.TestCase):
                 _, _, f_priv_r = mp_up(18096, cookie, csrf, "/api/upload", "private-toggle.txt", b"priv-payload", "text/plain")
                 f_priv = json.loads(f_priv_r)
                 call(18096, "PATCH", f"/api/drive/files/{f_priv['id']}/public", json.dumps({"isPublic": False}).encode(), ah)
+                _, _, f_keep_p = call(18096, "PATCH", f"/api/drive/files/{f_keep['id']}/public", json.dumps({"isPublic": True}).encode(), ah)
+                f_keep = json.loads(f_keep_p)
                 call(18096, "PATCH", f"/api/drive/files/{f_keep['id']}", json.dumps({"downloadLimitBytes": 40960}).encode(), ah)
                 mp_up(18096, cookie, csrf, "/api/image-host/upload", "conc.png", png_bytes, "image/png")
 

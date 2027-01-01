@@ -122,6 +122,7 @@ def audit_data_dir(data_dir: str) -> dict:
             share_state_anomalies.append({"type": "file", "id": f["id"], "reason": "image_host_not_public"})
 
     folder_cycles = []
+    reported_cycle_sets = set()
     for d in folders:
         cat = d.get("folder_category")
         if cat not in ("drive", "image_host"):
@@ -145,7 +146,10 @@ def audit_data_dir(data_dir: str) -> dict:
         cur = pid
         while cur and cur != "root":
             if cur in seen:
-                folder_cycles.append({"folderId": d["id"], "cycleAt": cur})
+                cyc_key = frozenset(seen)
+                if cyc_key not in reported_cycle_sets:
+                    reported_cycle_sets.add(cyc_key)
+                    folder_cycles.append({"folderId": d["id"], "cycleAt": cur})
                 break
             seen.add(cur)
             p = folder_by_id.get(cur)
