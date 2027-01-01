@@ -226,3 +226,12 @@ SQLite 自 `v2.0.0` 起引入事务化幂等 `schema_migrations` 表与 `PRAGMA 
   - 独立主密钥备份：`192:/root/r2-drive-backups/dxwp-master-key-192.key`（`0600`，`keyId=05449a878282`，与源码 Git Bundle 严格分离）
   - 数据状态：完整保留原有管理员 `r2testadmin`、历史摘要用户 `demo-ai`（`key_version=2`，未自动重置）与全部 3 个既有文件
 - 生产服务器与 GitHub 状态：`43.161.235.65`（`wp.68362596.xyz`）、`149.248.38.208`（`mgwp1.68362596.xyz`）及 GitHub 远程仓库本轮保持 **0 写入、0 触碰**。
+
+## 本地已验收最新候选基线（v2.1.0-rc.4，未发布）
+
+- 候选版本标识：`v2.1.0-rc.4`（继承 `v2.1.0-rc.3` / `freeze/dx-wp-v2.1.0-rc3-accepted`；尚未合并 `main`，尚未推送 GitHub，尚未发布 `v2.1.0` 正式 Tag）
+- 研发分支：`codex/dx-wp-v2.1.0-rc4-ai-integration`
+- rc.4 最终本地冻结分支：`freeze/dx-wp-v2.1.0-rc4-accepted`
+- 历史冻结分支完整保留：`freeze/dx-wp-v2.0.0-before-multiuser`、`freeze/dx-wp-v2.1.0-local-accepted`（rc.1）、`freeze/dx-wp-v2.1.0-rc2-accepted`（rc.2）、`freeze/dx-wp-v2.1.0-rc3-accepted`（rc.3）
+- 自动化测试基线：28/28 Python 单元与集成测试通过 + `tests/browser/rc4_chrome_30point_acceptance.mjs` 参数化入库 + 4 轮独立黑盒 AI 验收全首次通过
+- 下一轮正式发布注意事项：推送开发分支并合并 `main` 后按既定版本规则发布 `v2.1.0` annotated Tag 与 Release；升级生产前务必先停服冷备并使用 `--mode full` 生成完整迁移归档。

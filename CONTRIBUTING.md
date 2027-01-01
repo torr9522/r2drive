@@ -45,3 +45,8 @@ git diff --check
 - 安装、升级和回滚文档是否仍真实？
 
 安全报告不要在公开 Issue 中包含凭据、Token 或生产数据。先以私密渠道联系仓库所有者。
+
+## 参数化浏览器验收脚本规范（v2.1.0-rc.4）
+
+- 具有长期回归价值的真实浏览器验收脚本保存在 `tests/browser/`（如 `tests/browser/rc4_chrome_30point_acceptance.mjs`）。
+- 所有脚本必须通过环境变量注入测试地址与管理员凭据（`DXWP_TEST_URL`、`DXWP_TEST_ADMIN_USER`、`DXWP_TEST_ADMIN_PASS`），内置禁止命中生产域名的保护列表，严禁硬编码密码、API Key、SSH 凭据或生产地址。

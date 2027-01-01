@@ -156,3 +156,12 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
   1. **普通用户密钥随时查看与复制**：Schema v6 + `dxwp/keystore.py` AES-256-GCM 独立 `0600` 主密钥加密 + 按需受保护 `/key` 与 `/backfill-key` 接口 + 桌面/移动端掩码密钥条、查看/隐藏、一键复制密钥、复制完整配置（含密钥）与 AI 使用说明分离、重置二次确认弹窗 + `dxwp_backup.py export-master-key` / `restore --master-key-file` 灾备隔离。
   2. **全站刷新状态保持与多标签页隔离**：基于 History API 建立无敏感信息 URL 路由，全面修复管理员跨用户 F5 跳回自己网盘的缺陷；新增网盘/图床工具栏 SVG 局部刷新按钮、`_navSeq + AbortController` 防旧响应覆盖、4 标签页并发隔离、全场景异常回退（删除目录/重命名/禁用用户/删除用户/越权/会话失效/断网）与 CLI `--rate-limit` 限速选项。
 - 验收结论：25/25 Python 单元与集成测试通过；Windows 真实可见 Chrome 完成 22 项密钥验收 + 15 类刷新/前进后退/4 标签页/异常回退/188 CLI 异步上传刷新下载 SHA-256 全链路验收（0 页面错误，桌面 1366/1440/1920 与移动 375/390/430 全部 0 溢出，5 张脱敏截图人工视觉复核通过）；`192` 测试机只读巡检 `totalIssues=0`，完整保留原有 `r2testadmin`、`demo-ai` 与全部已有文件。
+
+## 第七阶段：v2.1.0-rc.4 AI 极简接入、纯密钥 ENV 与单归档完整迁移备份（2027-01-01，本地候选冻结）
+
+- 基于 `freeze/dx-wp-v2.1.0-rc3-accepted`（`c573dcfbebae73208ff810388f5efae59f9b8431`）建立研发分支 `codex/dx-wp-v2.1.0-rc4-ai-integration`，完成正式发布前的最后一项核心体验与灾备收口：
+  1. 新增 `dxwp/api_docs.py` 与用户级 `docs/openapi.yaml`，让 `/api/v1/` 同时作为匿名只读 Markdown/JSON 操作文档入口并严格隔离业务权限。
+  2. 新增 `GET /api/admin/users/<id>/key.env` 纯密钥文件下载（UTF-8 无 BOM 原始 Key，支持 `a.env` 与中文用户名）及用户管理 `[AI接入]` 下拉菜单双模式极简提示词。
+  3. 增强 `POST /api/v1/upload` 表单 `path` 支持与 `client/dxwp.py` `--url --key-file` 纯密钥模式（Linux + Windows 便携 Python 双端实测通过）。
+  4. 新增 `tools/dxwp_backup.py backup --mode full` 与 `restore --archive` 自动恢复内部 `master.key`，实现单一 `0600` 归档无痛换机迁移。
+- 验收闭环：28/28 Python 单元与集成测试通过；Windows 真实 Chrome 30 项验收通过（0 错误、6 分辨率 0 溢出）；4 轮完全无历史上下文的独立黑盒 AI 子代理全部首次直接成功；参数化验收脚本入库 `tests/browser/`；测试机 192 清理临时数据后 `dxwp_audit.py` `totalIssues=0`；本地冻结为 `freeze/dx-wp-v2.1.0-rc4-accepted`。

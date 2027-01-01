@@ -78,3 +78,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/instal
   1. **普通用户密钥随时查看与复制**（Schema v6 + AES-256-GCM 独立 `0600` 主密钥加密 + `复制密钥` / `复制完整配置（含密钥）` / `复制 AI 使用说明` 分离 + 二次确认重置 + `dxwp_backup.py export-master-key` / `restore --master-key-file` 灾备隔离，见 [ADR-0024](docs/decisions/ADR-0024-encrypted-viewable-user-api-keys.md)）。
   2. **全站 History API 路由状态保持、多标签页隔离与局部刷新**（F5/前进后退保持当前用户、目录、搜索与视图模式；4 标签页同时管理不同用户互不污染；网盘/图床工具栏新增 SVG 局部刷新按钮；`_navSeq + AbortController` 防旧响应覆盖；完善目录/用户删除及会话失效回退；CLI 新增 `--rate-limit` 限速选项，见 [ADR-0025](docs/decisions/ADR-0025-history-api-state-routing-and-multitab-isolation.md)）。
 - 当前状态：已在本地开发分支 `codex/dx-wp-v2.1.0-rc3-viewable-keys`（冻结分支 `freeze/dx-wp-v2.1.0-rc3-accepted`）完成 25/25 单元与集成测试及真实 Windows Google Chrome 全量验收，暂未推送 GitHub 或发布正式 Tag。
+
+### v2.1.0-rc.4 AI 极简接入、纯密钥 ENV 与单归档完整迁移备份
+
+- 在 `v2.1.0-rc.3` 基础上，完成面向独立 AI 零门槛接入与换机无痛迁移的最终候选收口（暂未推送 GitHub 或发布正式 Tag）：
+  1. **API 根地址兼作公开操作文档**（`GET /api/v1/` 默认返回 UTF-8 Markdown 文档、`?format=json` 返回发现清单，同步提供用户级 `openapi.yaml` / `openapi.json` / `llms.txt`；严格匿名只读白名单，所有私有接口保持独立 Bearer 鉴权，见 [ADR-0026](docs/decisions/ADR-0026-api-root-docs-pure-key-env-and-ai-onboarding.md)）。
+  2. **按用户名下载纯密钥 ENV 与极简双模式 AI 提示词**（`GET /api/admin/users/<id>/key.env` 返回 UTF-8 无 BOM 纯原始 Key，支持 `a.env` 与中文用户名；用户管理 `[AI接入]` 下拉菜单一键复制「ENV 文件模式」或「直接 Key 模式」极简提示词，末行固定 `下面是我的要求：`）。
+  3. **原生 REST API 优先 + CLI 跨平台纯密钥兼容**（`POST /api/v1/upload` 同时支持 `-F path=` 与 `?path=`；`client/dxwp.py` 2.1.0-rc.4 新增 `--url` + `--key-file`，已在 Linux 与 Windows 便携 Python 下完成端到端实测）。
+  4. **单归档完整迁移备份**（`tools/dxwp_backup.py backup --mode full` 自动在一致快照内包含 `secrets/master.key`，换机仅凭单个 `0600` 归档执行 `restore --archive ...` 即可自动恢复全部数据与可查看密钥能力，见 [ADR-0027](docs/decisions/ADR-0027-single-archive-full-migration-backup.md)）。
+- 验收状态：28/28 Python 测试通过、30 项真实 Chrome 验收通过、4 轮无历史上下文独立黑盒 AI 子代理全部首次成功，本地冻结于 `freeze/dx-wp-v2.1.0-rc4-accepted`。

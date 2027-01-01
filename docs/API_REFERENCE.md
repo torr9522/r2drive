@@ -143,3 +143,18 @@
 - `POST /api/admin/users/<id>/backfill-key`（仅管理员）：提交 `{"apiKey": "<原完整密钥>"}`，仅当其 SHA-256 与数据库现有 `api_key_hash` 完全一致时补录密文；不匹配返回 `400 KEY_HASH_MISMATCH` 且不改动原记录。
 - 统一错误码扩展：所有 `/api/*` 错误响应均携带 `code` 字段（如 `FOLDER_NOT_FOUND`、`USER_NOT_FOUND`、`USER_DISABLED`、`USER_EXPIRED`），便于前端精确执行异常回退。
 - 官方 CLI `client/dxwp.py`（`2.1.0-rc.3`）：`upload` 与 `resume` 新增 `--rate-limit <速率>`（例如 `500K`、`2M`，默认 `0` 不限速）用于弱网/平滑带宽场景。
+
+## v2.1.0-rc.4 API 根文档入口、纯密钥 ENV 下载与 CLI `--key-file`
+
+- **公开只读文档白名单（无需登录，`GET/HEAD`）**：
+  - `GET /api/v1` / `GET /api/v1/`：默认返回 UTF-8 Markdown 操作文档（随应用版本 `v2.1.0-rc.4` 自动同步）；带 `?format=json` 或显式 `Accept: application/json` 返回机器可读发现清单（含可选 CLI SHA-256）。
+  - `GET /api/v1/openapi.yaml` / `GET /api/v1/openapi.json`：公开用户级 OpenAPI 3.1 规范（不含任何管理员接口）。
+  - `GET /api/v1/llms.txt`：简洁 `llms.txt` 索引。
+- **单次上传表单增强**：`POST /api/v1/upload` 同时支持通过 URL 查询参数（`?path=/dxwp&sha256=...`）或 `multipart/form-data` 字段（`-F "path=/dxwp" -F "sha256=..." -F "conflictPolicy=rename|skip|fail|cancel"`）指定目标逻辑路径与摘要校验。
+- **管理员纯密钥 ENV 下载**：`GET /api/admin/users/<id>/key.env`（仅管理员，`Cache-Control: no-store`、`X-Robots-Tag: noindex`），下载以安全化用户名命名的 `<username>.env`（UTF-8 无 BOM，仅含一行原始 Key，无变量名、无换行）。
+- **CLI 纯密钥文件模式（`client/dxwp.py` 2.1.0-rc.4）**：
+  ```bash
+  python3 dxwp.py --url https://example.com/api/v1/ --key-file ./a.env whoami --json
+  python3 dxwp.py --url https://example.com --key-file ./a.env upload ./archive.tar.gz --dir /dxwp --json
+  ```
+  严格拒绝空文件、多行或 `DXWP_API_KEY=` 变量格式，旧版 `--config` / `--profile` 保持 100% 兼容。

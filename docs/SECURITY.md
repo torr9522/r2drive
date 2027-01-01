@@ -42,3 +42,9 @@
    - 浏览器地址栏仅承载视图路径、稳定 `userId` / `folderId` 与非敏感查询参数（`q`/`view`/`sort`），入口自动剥离 `key`/`apiKey`/`token`/`password`/`cookie`/`secret`/`auth` 等敏感参数。
    - 站内路由仅作为 UI 导航提示，所有数据读写与跨用户管理均由服务端会话与 `resolve_target_user()` 强制校验权限。
    - 登出时清空地址栏路径与标签页级 `sessionStorage`，不同身份重新登录绝不继承原身份私有目录。
+
+## v2.1.0-rc.4 匿名文档边界、纯密钥 ENV 与完整迁移归档安全
+
+1. **匿名只读白名单隔离**：仅 `GET/HEAD` 访问 `/api/v1`、`/api/v1/`、`/api/v1/openapi.yaml`、`/api/v1/openapi.json`、`/api/v1/llms.txt` 可免登录读取；文档内绝不输出管理员接口、真实用户名、密钥、内部存储路径或数据库信息，且不拼接访客输入。其余所有 `/api/v1/*` 私有接口均在认证入口强制验证 Bearer 密钥、用户启用/到期状态与数据归属。
+2. **纯密钥 `.env` 下载安全**：仅管理员通过 `GET /api/admin/users/<id>/key.env` 按需流式返回，不在磁盘生成公开临时文件，强制 `Cache-Control: no-store` 与 `X-Robots-Tag: noindex`；用户名经单段文件名净化与 Windows 保留设备名防护，杜绝路径穿越。
+3. **完整迁移备份敏感分级**：`--mode full` 归档包含用户数据与 `secrets/master.key`，默认权限 `0600`，严禁进入 Git、公开目录或公共仓库；恢复前在隔离暂存区校验全量 SHA-256 与密文可解密性，校验失败拒绝覆盖目标目录且绝不静默生成新主密钥。

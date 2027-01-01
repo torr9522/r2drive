@@ -79,3 +79,25 @@ R2_DRIVE_DATA=/tmp/dxwp-restored-data R2_DRIVE_HOST=127.0.0.1 R2_DRIVE_PORT=1809
     --master-key-file /root/r2-drive-backups/dxwp-master-key.key
   ```
 - 若恢复时未提供 `--master-key-file`：数据库与实体文件仍完整恢复，原有普通用户 API 摘要认证可继续工作，管理员界面将明确提示主密钥缺失、查看密钥功能暂不可用，且系统不会静默覆盖生成新主密钥。
+
+## 单归档完整迁移备份（`--mode full`，v2.1.0-rc.4 推荐）
+
+面向换机迁移与整站恢复，现已支持通过**单个 `0600` 敏感归档**同时保存数据库、网盘与图床实体文件及内部加密主密钥 `secrets/master.key`，迁移时无需再单独保管或手动指定 `--master-key-file`：
+
+```bash
+# 1. 创建完整迁移备份（自动包含 secrets/master.key，输出 0600 高度敏感文件）
+/opt/r2-drive/.venv/bin/python /opt/r2-drive/tools/dxwp_backup.py backup \
+  --data-dir /opt/r2-drive/data \
+  --output /root/r2-drive-backups/dxwp-full-migration.tar.gz \
+  --mode full
+
+# 2. 在新服务器空目录仅凭该单一归档完成整站恢复（自动恢复并验证内部主密钥）
+/opt/r2-drive/.venv/bin/python /opt/r2-drive/tools/dxwp_backup.py restore \
+  --archive /root/r2-drive-backups/dxwp-full-migration.tar.gz \
+  --target-dir /opt/r2-drive/data
+```
+
+- **普通数据备份（`--mode data`）与完整迁移备份（`--mode full`）区别**：
+  - `--mode data`：不含 `secrets/master.key`，适合常规数据留档；恢复后普通 API 摘要认证仍可用，如需恢复查看密钥能力需额外提供 `--master-key-file`。
+  - `--mode full`：在同一跨进程写锁内一致打包 `secrets/master.key`，单一文件即可完整恢复管理员、普通用户、可查看/可下载密钥、所有文件/图片与公开分享 Token；恢复时自动清空旧 `sessions` 并取消未完成 `upload_sessions`。
+- **与 Git Bundle 的职责边界**：Git Bundle 仅用于恢复源码与开发历史（绝不含主密钥与业务数据）；完整迁移归档仅用于恢复应用数据与内部主密钥，必须离线私密保存。

@@ -156,3 +156,17 @@ node tests/dx_wp_design_acceptance.mjs
    - 原生浏览器后退/前进完整走通 `用户管理 → 用户A网盘 → 源码备份 → dx-wp → 2027-01-01` 双向链路，复制站内 URL 在新标签打开直达原位。
    - 4 个并发独立标签页同时重载零污染；覆盖目录改名局部刷新更新面包屑、目录删除回退上级、用户禁用横幅徽章、用户删除回退 `/users`、普通用户访问 `/users` 拦截、密钥重置踢出会话、登出清空 URL 与标签存储。
    - 真实跨服务器异步上传联调：188 CLI 使用 `AI-Refresh` 复制配置以 `--rate-limit 500K` 分片上传至 192 `/项目备份/dx-wp/刷新测试/`；上传期间管理员多次局部刷新与 F5 均停留在原用户原目录且未提前暴露未完成文件；上传完成后局部刷新立即出现；第二文件上传后 F5 两文件俱在；Windows Chrome 真实点击下载并校验本地 SHA-256 逐字节一致；删除后刷新文件清零且空间统计归零。
+
+## v2.1.0-rc.4 验收矩阵（含 4 轮独立黑盒 AI 实测）
+
+1. **Python 单元与集成测试（28/28 全部通过）**：新增 `tests/test_v21_rc4_ai_integration.py`，覆盖 `/api/v1/` Markdown/JSON/OpenAPI/`llms.txt` 匿名只读、9 类角色权限矩阵（匿名/无 Key/无效 Key/已重置旧 Key/已禁用/已到期/用户 A/用户 B/管理员）、纯密钥 ENV 下载与安全文件名（`a.env`、`中文测试.env`、`user-CON.env`）、CLI `--url --key-file` 正常与异常格式拒绝、单归档 `--mode full` 完整迁移备份与空白目录零额外主密钥启动恢复及篡改拒绝对照。
+2. **真实 Windows Google Chrome 30 项验收（`tests/browser/rc4_chrome_30point_acceptance.mjs`，`pageErrors=0`，6 分辨率 0 溢出）**：
+   - 验证新建 1 字符用户 `a` 与中文用户 `中文测试`、查看/隐藏/复制密钥、连续 4 次下载 `a.env`（含 F5、退出重登与 192 服务重启后）均为 UTF-8 无 BOM 纯原始 Key 且逐字节一致、两种极简 AI 提示词文案精准无误（ENV 模式不含明文 Key、末行均为 `下面是我的要求：`）、普通用户访问 `/key.env` 返回 403、重置密钥后旧 ENV 失效且公开分享保持 200、移动端卡片布局与下载正常。
+3. **原生纯 `curl` REST API 与双端 CLI 实测**：
+   - 188 无 CLI 环境纯 `curl` 走通文档读取、Bearer 认证、查空间、建中文多级目录、上传真实文档压缩包（103,133 B）、`?verify=1` 实盘校验、下载 SHA-256 核对、重命名、移动、删除。
+   - Linux CLI（6 MiB 分片上传 + 中文文件名 + `--key-file` 与旧版 `--config` 兼容）与 Windows 便携 Python 3.11.9 CLI（`whoami`、`upload`、`download`、`rm` 256 KiB 双向 SHA-256 一致，零系统环境污染）均实测通过。
+4. **4 轮完全无历史上下文的独立黑盒 AI 实测（`blackbox-user-ai` 隔离子代理，全部首次直接成功、0 人工提示、未安装 CLI）**：
+   - R1（直接 Key 上传）：自主 `curl` 读取 `/api/v1/` 文档、新建 `/dxwp`、上传 `project-src-pack.tar.gz`（184,320 B，私密），服务端与下载回读 SHA-256 均一致。
+   - R2（纯 Key `a.env` 上传）：自主读取 Chrome 真实下载的 `a.env`、新建 `/dxwp/源码备份`、上传 `release-src-pack.tar.gz`（225,280 B，私密，未上传密钥文件），SHA-256 一致。
+   - R3（无 ID 查询并下载最新压缩包）：自主读取 `ai-bb-r3.env`、列举 `/dxwp` 3 个文件并按 `updatedAt` 选中 `archive-2027-01-01-latest.tar.gz`（131,072 B）下载且校验 SHA-256 一致、原文件完好保留。
+   - R4（无密钥公开分享链接下载）：直接下载 `public-shared-pack.tar.gz`（153,600 B）并核验 SHA-256 一致。

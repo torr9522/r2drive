@@ -37,3 +37,6 @@
 
 - [ADR-0024：普通用户访问密钥 AES-256-GCM 加密保存与独立主密钥隔离](decisions/ADR-0024-encrypted-viewable-user-api-keys.md)
 - [ADR-0025：基于 History API 的 URL 状态同步、多标签页隔离与局部刷新机制](decisions/ADR-0025-history-api-state-routing-and-multitab-isolation.md)
+
+- [ADR-0026：API 根地址只读文档入口、纯密钥 ENV 文件与极简 AI 接入体系](decisions/ADR-0026-api-root-docs-pure-key-env-and-ai-onboarding.md)
+- [ADR-0027：单归档完整迁移备份自动包含内部加密主密钥](decisions/ADR-0027-single-archive-full-migration-backup.md)

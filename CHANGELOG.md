@@ -88,6 +88,26 @@
 ## [v1.9.0] - 2026-10-30
 - 新增分组手动排序（SortableJS 1.15.7 MIT）、网盘与图床通用单项/批量移动、同名冲突策略与循环防护。
 
+## [Unreleased - v2.1.0-rc.4] - 2027-01-01（本地候选验收，未发布）
+
+### Added
+- **API 根地址公开操作文档与 OpenAPI 3.1**（[ADR-0026](docs/decisions/ADR-0026-api-root-docs-pure-key-env-and-ai-onboarding.md)）：
+  - 新增 `dxwp/api_docs.py`：`GET/HEAD /api/v1` 与 `/api/v1/` 默认返回面向 AI 与开发者的 UTF-8 Markdown 文档，`?format=json` 返回机器可读发现清单；同步提供用户级公开 `GET /api/v1/openapi.yaml`、`GET /api/v1/openapi.json` 及 `GET /api/v1/llms.txt`。
+  - 实施严格匿名只读白名单，所有私有业务接口维持独立 Bearer 认证与账号/归属校验。
+- **纯密钥 ENV 文件下载与极简双模式 AI 接入提示词**：
+  - 新增管理员受保护接口 `GET /api/admin/users/<id>/key.env`（`no-store`、`noindex`、安全文件名与 Windows 保留名过滤、RFC 5987 中文文件名），输出严格为 UTF-8 无 BOM 原始 Key（无变量名、无换行、无空格）；支持 1 字符用户名（如 `a` → `a.env`）。
+  - 用户管理界面新增 `[⬇ ENV]` 按钮与紧凑 `[AI接入]` 下拉菜单，提供「ENV 文件模式（不含明文 Key）」与「直接 Key 模式（含敏感 Key）」极简提示词（末行固定 `下面是我的要求：`），并保留复制 API 地址与旧版 CLI 完整配置。
+- **REST API 与 CLI 增强**：
+  - `POST /api/v1/upload` 支持通过 `multipart/form-data` 表单字段传递 `path` / `sha256` 及 `conflictPolicy=fail`。
+  - `client/dxwp.py`（`2.1.0-rc.4`）新增 `--url` 与 `--key-file` 支持纯密钥文件，保留旧版 `--config`/`--profile` 兼容，并通过 Linux 与 Windows 便携 Python 实测。
+- **单归档完整迁移备份与自动恢复**（[ADR-0027](docs/decisions/ADR-0027-single-archive-full-migration-backup.md)）：
+  - `tools/dxwp_backup.py backup --mode full` 在同一写锁快照内自动打包 `secrets/master.key`（输出 `0600` 敏感归档）；`restore --archive <归档>` 在暂存区先验证全部哈希与密文解密，再自动恢复数据与内部主密钥，无需额外提供 `--master-key-file`。
+- **测试与脚本入库**：新增 `tests/test_v21_rc4_ai_integration.py` 与参数化脱敏浏览器脚本 `tests/browser/rc4_chrome_30point_acceptance.mjs`。
+
+### Fixed
+- 修复 `app.py` 路由未匹配无尾斜杠 `/api/v1` 及 `send_bytes()` 缺少可选 `headers` 参数与状态码兼容的问题。
+- 修复 `dxwp/admin_api.py` 缺少模块顶层 `import re` 的问题。
+
 ## [Unreleased - v2.1.0-rc.3] - 2027-01-01（本地候选验收，未发布）
 
 ### Added
