@@ -1008,7 +1008,7 @@
       t.resumable && (t.status === "uploading" || t.status === "paused")
         ? `<div class="task-meta"><span>${fmtSize(t.offset || 0)} / ${fmtSize(t.size || 0)}</span><span>${t.status === "uploading" && t.speedBps ? `${fmtSize(t.speedBps)}/s · 预计剩余 ${t.etaSec}s` : "已保留断点"}</span></div>`
         : "";
-    return `<article class="task" data-upload-id="${esc(t.uploadId || "")}"><div class="task-head"><span class="task-name">${svgIcon(t.status === "done" ? "check" : t.status === "failed" ? "x" : "uploadCloud")}<b title="${esc(t.name)}">${esc(t.name)}</b></span><span><span class="task-status ${t.status}">${status}</span>${ctrls}</span></div>${t.status === "uploading" || t.status === "paused" ? `<div class="bar"><i style="width:${t.progress}%"></i></div>${meta}` : ""}</article>`;
+    return `<article class="task" data-upload-id="${esc(t.uploadId || "")}"><div class="task-head"><span class="task-name">${svgIcon(t.status === "done" ? "check" : t.status === "failed" ? "x" : "uploadCloud")}<b title="${esc(t.name)}">${esc(t.name)}</b></span><div class="task-tail"><span class="task-status ${t.status}">${status}</span>${ctrls}</div></div>${t.status === "uploading" || t.status === "paused" ? `<div class="bar"><i style="width:${t.progress}%"></i></div>${meta}` : ""}</article>`;
   };
 
   // Recovery banner after page refresh for unfinished resumable uploads

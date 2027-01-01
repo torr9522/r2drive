@@ -87,3 +87,5 @@ button.mobile-create-user{display:none}
   .users-toolbar .search{width:100%}
   .key-btn-grid{grid-template-columns:1fr}
 }
+
+.task-tail{display:inline-flex;align-items:center;gap:6px}

@@ -76,8 +76,18 @@ try {
   for (let index = 1; index <= 6; index += 1) {
     files.push(await upload("/api/upload", `${prefix}-${index}.txt`, `file-${index}`, "text/plain"));
   }
-  const sharedFile = files[0];
-  const sharedFolderURL = folders.A1.shareUrl;
+  // v2.1.0: newly created drive files and folders default to private until explicitly shared
+  assert.equal(files[0].isPublic, false);
+  assert.equal(folders.A1.isPublic, false);
+  const sharedFile = await api(`/api/drive/files/${encodeURIComponent(files[0].id)}/public`, {
+    method: "PATCH",
+    body: JSON.stringify({ isPublic: true }),
+  });
+  const sharedFolder = await api(`/api/drive/folders/${encodeURIComponent(folders.A1.id)}/public`, {
+    method: "PATCH",
+    body: JSON.stringify({ isPublic: true }),
+  });
+  const sharedFolderURL = sharedFolder.shareUrl;
   await refreshDrive();
 
   const folderD = page.locator(`.drive-folder-group [data-item-id="${folders.D.id}"]`);

@@ -124,7 +124,10 @@ async function main() {
     assert.equal((await row.locator(".limit-btn").textContent()).trim(), "5 KB");
 
     // 5. Full anonymous share flow + zero spurious scrollbar + idempotency + revoke/republish
-    await row.locator('button[title="分享页"]').click();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes(`/api/drive/files/${fileItem.id}/public`) && r.ok()),
+      row.locator('button[title="分享页"]').click(),
+    ]);
     await page.waitForTimeout(150);
     const shareUrl1 = (await page.evaluate(() => navigator.clipboard.readText())).trim();
     assert.ok(shareUrl1.includes("/share/"), `unexpected share URL: ${shareUrl1}`);

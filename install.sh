@@ -238,6 +238,14 @@ check_python() {
     if [ -f "$APP_DIR/tools/dxwp_backup.py" ]; then
         run "$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR/tools/dxwp_backup.py"
     fi
+    if [ -d "$APP_DIR/dxwp" ]; then
+        for mod in "$APP_DIR"/dxwp/*.py; do
+            [ -f "$mod" ] && run "$APP_DIR/.venv/bin/python" -m py_compile "$mod"
+        done
+    fi
+    if [ -f "$APP_DIR/client/dxwp.py" ]; then
+        run "$APP_DIR/.venv/bin/python" -m py_compile "$APP_DIR/client/dxwp.py"
+    fi
 }
 
 render_service_file() {
@@ -266,6 +274,10 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=$DATA_DIR
+MemoryHigh=384M
+MemoryMax=512M
+TasksMax=64
+IOWeight=50
 
 [Install]
 WantedBy=multi-user.target
