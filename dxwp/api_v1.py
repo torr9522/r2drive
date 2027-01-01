@@ -398,7 +398,31 @@ def handle_api_v1(handler, path, parsed, file_dto_fn):
             remove_file(row["storage_path"])
             return handler.json({"ok": True, "deletedFileId": fid})
 
-    # Folder delete/rename/share via v1
+    # Folder share via v1
+    m_dshare = re.match(r"^/api/v1/folders/([^/]+)/share$", path)
+    if m_dshare and handler.command == "POST":
+        did = urllib.parse.unquote(m_dshare.group(1))
+        body = handler.read_json()
+        is_public = 1 if body.get("isPublic", True) else 0
+        with write_guard():
+            with db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'",
+                    (did, user["id"]),
+                ).fetchone()
+                if not existing:
+                    raise HttpError(404, "文件夹不存在", code="FOLDER_NOT_FOUND")
+                token = (existing["share_token"] or secrets.token_urlsafe(24)) if is_public else None
+                conn.execute(
+                    "UPDATE folders SET is_public = ?, share_token = ?, updated_at = ? WHERE id = ?",
+                    (is_public, token, now(), did),
+                )
+                row = conn.execute("SELECT * FROM folders WHERE id = ?", (did,)).fetchone()
+                dto = _folder_v1_dto(conn, row, origin)
+        return handler.json({"folder": dto})
+
+    # Folder delete/rename via v1
     m_d = re.match(r"^/api/v1/folders/([^/]+)$", path)
     if m_d:
         did = urllib.parse.unquote(m_d.group(1))

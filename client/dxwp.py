@@ -2,6 +2,9 @@
 """Official lightweight zero-dependency CLI client for dx-wp (/api/v1).
 
 Works on Debian/Ubuntu/Linux VPS and Windows PowerShell using Python 3.9+ stdlib only.
+Uses persistent HTTP/1.1 Keep-Alive connections (reusing TLS sessions across chunks),
+streaming 256 KiB I/O buffers (O(1) memory even for multi-GiB files),
+offset-based resumable chunked uploads, and end-to-end SHA-256 verification.
 Never accepts API keys via CLI arguments; reads from DXWP_API_KEY env var or config.env.
 Never deletes local source files.
 """
@@ -21,8 +24,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
-CLI_VERSION = "2.1.0-rc.1"
-IO_BUF_SIZE = 64 * 1024
+CLI_VERSION = "2.1.0-rc.2"
+IO_BUF_SIZE = 256 * 1024
 
 EXIT_OK = 0
 EXIT_ERR = 1
@@ -35,17 +38,18 @@ EXIT_CONFLICT = 7
 
 
 class CliError(Exception):
-    def __init__(self, message, exit_code=EXIT_ERR, code="ERROR", http_status=None):
+    def __init__(self, message, exit_code=EXIT_ERR, code="ERROR", http_status=None, server_offset=None):
         super().__init__(message)
         self.message = message
         self.exit_code = exit_code
         self.code = code
         self.http_status = http_status
+        self.server_offset = server_offset
 
 
 def fmt_size(num):
     val = float(num or 0)
-    units = ["B", "KB", "MB", "GB", "TB"]
+    units = ["B", "KiB", "MiB", "GiB", "TiB"]
     idx = 0
     while val >= 1024 and idx < len(units) - 1:
         val /= 1024
@@ -56,17 +60,17 @@ def fmt_size(num):
 def parse_size(text):
     s = str(text or "").strip().upper()
     if not s:
-        return 4 * 1024 * 1024
+        return 8 * 1024 * 1024
     mult = 1
-    if s.endswith("G") or s.endswith("GB"):
+    if s.endswith(("G", "GB", "GIB")):
         mult = 1024 ** 3
-        s = s.rstrip("GB")
-    elif s.endswith("M") or s.endswith("MB"):
+        s = s.rstrip("GIB")
+    elif s.endswith(("M", "MB", "MIB")):
         mult = 1024 ** 2
-        s = s.rstrip("MB")
-    elif s.endswith("K") or s.endswith("KB"):
+        s = s.rstrip("MIB")
+    elif s.endswith(("K", "KB", "KIB")):
         mult = 1024
-        s = s.rstrip("KB")
+        s = s.rstrip("KIB")
     val = int(float(s) * mult)
     return max(256 * 1024, val)
 
@@ -181,63 +185,115 @@ def map_http_exit(status):
 
 
 class DxwpClient:
+    """Persistent HTTP/1.1 Keep-Alive client reusing TLS/TCP across chunks."""
+
     def __init__(self, base_url, api_key, timeout=60):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
         self.parsed = urllib.parse.urlparse(self.base_url)
+        self.base_path = self.parsed.path.rstrip("/")
+        self.host = self.parsed.hostname
+        self.port = self.parsed.port or (443 if self.parsed.scheme == "https" else 80)
         self.ssl_ctx = ssl.create_default_context()
+        self._conn = None
+        self.http_requests = 0
+        self.connections_opened = 0
+
+    def _get_conn(self):
+        if self._conn is None:
+            self.connections_opened += 1
+            if self.parsed.scheme == "https":
+                self._conn = http.client.HTTPSConnection(
+                    self.host, self.port, timeout=self.timeout, context=self.ssl_ctx
+                )
+            else:
+                self._conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+        return self._conn
+
+    def close(self):
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
 
     def _headers(self, extra=None):
         h = {
             "Authorization": f"Bearer {self.api_key}",
             "User-Agent": f"dxwp-cli/{CLI_VERSION}",
+            "Connection": "keep-alive",
         }
         if extra:
             h.update(extra)
         return h
 
-    def request_json(self, method, path, body=None, headers=None):
-        url = self.base_url + path
-        req_headers = self._headers(headers)
-        data = None
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
-            req_headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self.ssl_ctx) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                parsed = json.loads(raw) if raw else {}
-                return resp.status, dict(resp.headers.items()), parsed
-        except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", errors="replace")
+    def _send_and_read(self, method, path, body_bytes=None, extra_headers=None, allow_reconnect=True):
+        req_path = f"{self.base_path}{path}"
+        hdrs = self._headers(extra_headers)
+        if body_bytes is not None:
+            hdrs["Content-Length"] = str(len(body_bytes))
+        elif method in ("POST", "PUT", "PATCH"):
+            hdrs.setdefault("Content-Length", "0")
+
+        for attempt in range(2 if allow_reconnect else 1):
+            conn = self._get_conn()
             try:
-                err_obj = json.loads(raw)
-            except Exception:
-                err_obj = {"error": raw or f"HTTP {e.code}", "code": f"HTTP_{e.code}"}
+                self.http_requests += 1
+                conn.request(method, req_path, body=body_bytes, headers=hdrs)
+                resp = conn.getresponse()
+                raw = resp.read()
+                resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                if resp.will_close or resp_hdrs.get("connection", "").lower() == "close":
+                    self.close()
+                return resp.status, resp_hdrs, raw
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, BrokenPipeError, ConnectionResetError):
+                self.close()
+                if attempt == 0 and allow_reconnect:
+                    continue
+                raise CliError("连接已断开", EXIT_NETWORK, "NETWORK_ERROR")
+            except (http.client.HTTPException, TimeoutError, OSError) as e:
+                self.close()
+                raise CliError(f"网络请求失败：{e}", EXIT_NETWORK, "NETWORK_ERROR") from e
+        raise CliError("网络请求失败", EXIT_NETWORK, "NETWORK_ERROR")
+
+    def request_json(self, method, path, body=None, headers=None):
+        extra = dict(headers or {})
+        body_bytes = None
+        if body is not None:
+            body_bytes = json.dumps(body).encode("utf-8")
+            extra["Content-Type"] = "application/json"
+        status, resp_hdrs, raw = self._send_and_read(method, path, body_bytes=body_bytes, extra_headers=extra)
+        text = raw.decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(text) if text else {}
+        except Exception:
+            parsed = {"error": text or f"HTTP {status}", "code": f"HTTP_{status}"}
+        if status >= 400:
+            srv_off = None
+            if "upload-offset" in resp_hdrs:
+                try:
+                    srv_off = int(resp_hdrs["upload-offset"])
+                except ValueError:
+                    srv_off = None
             raise CliError(
-                err_obj.get("error") or f"HTTP {e.code}",
-                exit_code=map_http_exit(e.code),
-                code=err_obj.get("code") or f"HTTP_{e.code}",
-                http_status=e.code,
-            ) from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise CliError(f"网络请求失败：{e}", EXIT_NETWORK, "NETWORK_ERROR") from e
+                parsed.get("error") or f"HTTP {status}",
+                exit_code=map_http_exit(status),
+                code=parsed.get("code") or f"HTTP_{status}",
+                http_status=status,
+                server_offset=srv_off,
+            )
+        return status, resp_hdrs, parsed
 
     def head_offset(self, upload_id):
-        url = f"{self.base_url}/api/v1/uploads/{urllib.parse.quote(upload_id)}"
-        req = urllib.request.Request(url, headers=self._headers(), method="HEAD")
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self.ssl_ctx) as resp:
-                return int(resp.headers.get("Upload-Offset") or "0")
-        except urllib.error.HTTPError as e:
-            raise CliError(f"查询续传偏移失败 (HTTP {e.code})", map_http_exit(e.code), f"HTTP_{e.code}", e.code) from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise CliError(f"网络请求失败：{e}", EXIT_NETWORK, "NETWORK_ERROR") from e
+        status, resp_hdrs, _ = self._send_and_read("HEAD", f"/api/v1/uploads/{urllib.parse.quote(upload_id)}")
+        if status >= 400:
+            raise CliError(f"查询续传偏移失败 (HTTP {status})", map_http_exit(status), f"HTTP_{status}", status)
+        return int(resp_hdrs.get("upload-offset") or "0")
 
-    def patch_chunk_stream(self, upload_id, file_path, offset, length):
-        # Compute chunk SHA-256 first (streaming 64 KiB -> O(1) RAM)
+    def patch_chunk_stream(self, upload_id, file_path, offset, length, simulate_drop_after=None):
+        # Compute chunk SHA-256 in O(IO_BUF_SIZE) RAM
         h = hashlib.sha256()
         rem = length
         with open(file_path, "rb") as f:
@@ -250,57 +306,71 @@ class DxwpClient:
                 rem -= len(buf)
         chunk_sha = h.hexdigest()
 
-        host = self.parsed.hostname
-        port = self.parsed.port or (443 if self.parsed.scheme == "https" else 80)
-        conn = (
-            http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self.ssl_ctx)
-            if self.parsed.scheme == "https"
-            else http.client.HTTPConnection(host, port, timeout=self.timeout)
-        )
-        req_path = f"{self.parsed.path.rstrip('/')}/api/v1/uploads/{urllib.parse.quote(upload_id)}"
-        try:
-            conn.putrequest("PATCH", req_path)
-            conn.putheader("Authorization", f"Bearer {self.api_key}")
-            conn.putheader("User-Agent", f"dxwp-cli/{CLI_VERSION}")
-            conn.putheader("Content-Type", "application/offset+octet-stream")
-            conn.putheader("Content-Length", str(length))
-            conn.putheader("Upload-Offset", str(offset))
-            conn.putheader("Upload-Checksum", f"sha256 {chunk_sha}")
-            conn.endheaders()
-
-            rem = length
-            with open(file_path, "rb") as f:
-                f.seek(offset)
-                while rem > 0:
-                    buf = f.read(min(IO_BUF_SIZE, rem))
-                    if not buf:
-                        break
-                    conn.send(buf)
-                    rem -= len(buf)
-
-            resp = conn.getresponse()
-            raw = resp.read().decode("utf-8", errors="replace")
+        req_path = f"{self.base_path}/api/v1/uploads/{urllib.parse.quote(upload_id)}"
+        for attempt in range(2):
+            conn = self._get_conn()
             try:
-                parsed = json.loads(raw) if raw else {}
-            except Exception:
-                parsed = {"error": raw}
-            if resp.status >= 400:
-                srv_off = resp.getheader("Upload-Offset")
-                err = CliError(
-                    parsed.get("error") or f"HTTP {resp.status}",
-                    exit_code=map_http_exit(resp.status),
-                    code=parsed.get("code") or f"HTTP_{resp.status}",
-                    http_status=resp.status,
-                )
-                err.server_offset = int(srv_off) if srv_off and srv_off.isdigit() else None
-                raise err
-            return parsed.get("upload", {})
-        except CliError:
-            raise
-        except (http.client.HTTPException, TimeoutError, OSError) as e:
-            raise CliError(f"分片传输中断：{e}", EXIT_NETWORK, "NETWORK_ERROR") from e
-        finally:
-            conn.close()
+                self.http_requests += 1
+                conn.putrequest("PATCH", req_path)
+                conn.putheader("Authorization", f"Bearer {self.api_key}")
+                conn.putheader("User-Agent", f"dxwp-cli/{CLI_VERSION}")
+                conn.putheader("Connection", "keep-alive")
+                conn.putheader("Content-Type", "application/offset+octet-stream")
+                conn.putheader("Upload-Offset", str(offset))
+                conn.putheader("Upload-Chunk-SHA256", chunk_sha)
+                conn.putheader("Content-Length", str(length))
+                conn.endheaders()
+                rem = length
+                sent_in_chunk = 0
+                with open(file_path, "rb") as f:
+                    f.seek(offset)
+                    while rem > 0:
+                        buf = f.read(min(IO_BUF_SIZE, rem))
+                        if not buf:
+                            break
+                        if simulate_drop_after is not None and sent_in_chunk >= simulate_drop_after:
+                            # Controlled client-side mid-stream disconnect simulation
+                            self.close()
+                            raise CliError("模拟网络中断（受控客户端断连）", EXIT_NETWORK, "SIMULATED_DISCONNECT")
+                        conn.send(buf)
+                        sent_in_chunk += len(buf)
+                        rem -= len(buf)
+                resp = conn.getresponse()
+                raw = resp.read().decode("utf-8", errors="replace")
+                resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                if resp.will_close or resp_hdrs.get("connection", "").lower() == "close":
+                    self.close()
+                try:
+                    parsed = json.loads(raw) if raw else {}
+                except Exception:
+                    parsed = {"error": raw}
+                if resp.status >= 400:
+                    srv_off = None
+                    if "upload-offset" in resp_hdrs:
+                        try:
+                            srv_off = int(resp_hdrs["upload-offset"])
+                        except ValueError:
+                            srv_off = None
+                    raise CliError(
+                        parsed.get("error") or f"HTTP {resp.status}",
+                        exit_code=map_http_exit(resp.status),
+                        code=parsed.get("code") or f"HTTP_{resp.status}",
+                        http_status=resp.status,
+                        server_offset=srv_off,
+                    )
+                return parsed.get("upload", parsed)
+            except CliError:
+                raise
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, BrokenPipeError, ConnectionResetError) as e:
+                self.close()
+                if attempt == 0:
+                    # Stale keep-alive socket before send; retry once seamlessly
+                    continue
+                raise CliError(f"分片传输连接中断：{e}", EXIT_NETWORK, "NETWORK_ERROR") from e
+            except (http.client.HTTPException, TimeoutError, OSError) as e:
+                self.close()
+                raise CliError(f"分片传输异常：{e}", EXIT_NETWORK, "NETWORK_ERROR") from e
+        raise CliError("分片传输失败", EXIT_NETWORK, "NETWORK_ERROR")
 
     def upload_single_multipart(self, file_path, remote_dir, conflict_policy, local_sha, filename):
         boundary = f"----dxwp{uuid.uuid4().hex}"
@@ -309,7 +379,11 @@ class DxwpClient:
 
         parts_head = (
             f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="path"\r\n\r\n{remote_dir}\r\n'
+            f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="conflictPolicy"\r\n\r\n{conflict_policy}\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="sha256"\r\n\r\n{local_sha}\r\n'
             f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
             f"Content-Type: {ctype}\r\n\r\n"
@@ -317,19 +391,14 @@ class DxwpClient:
         parts_tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
         total_len = len(parts_head) + file_size + len(parts_tail)
 
-        qs = urllib.parse.urlencode({"path": remote_dir, "sha256": local_sha})
-        req_path = f"{self.parsed.path.rstrip('/')}/api/v1/upload?{qs}"
-        host = self.parsed.hostname
-        port = self.parsed.port or (443 if self.parsed.scheme == "https" else 80)
-        conn = (
-            http.client.HTTPSConnection(host, port, timeout=self.timeout, context=self.ssl_ctx)
-            if self.parsed.scheme == "https"
-            else http.client.HTTPConnection(host, port, timeout=self.timeout)
-        )
+        req_path = f"{self.base_path}/api/v1/files/upload"
+        conn = self._get_conn()
         try:
+            self.http_requests += 1
             conn.putrequest("POST", req_path)
             conn.putheader("Authorization", f"Bearer {self.api_key}")
             conn.putheader("User-Agent", f"dxwp-cli/{CLI_VERSION}")
+            conn.putheader("Connection", "keep-alive")
             conn.putheader("Content-Type", f"multipart/form-data; boundary={boundary}")
             conn.putheader("Content-Length", str(total_len))
             conn.endheaders()
@@ -343,6 +412,9 @@ class DxwpClient:
             conn.send(parts_tail)
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8", errors="replace")
+            resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            if resp.will_close or resp_hdrs.get("connection", "").lower() == "close":
+                self.close()
             try:
                 parsed = json.loads(raw) if raw else {}
             except Exception:
@@ -358,63 +430,147 @@ class DxwpClient:
         except CliError:
             raise
         except (http.client.HTTPException, TimeoutError, OSError) as e:
+            self.close()
             raise CliError(f"上传连接异常：{e}", EXIT_NETWORK, "NETWORK_ERROR") from e
-        finally:
-            conn.close()
 
     def download_file(self, file_id, dest_path):
-        url = f"{self.base_url}/api/v1/files/{urllib.parse.quote(file_id)}/download"
-        req = urllib.request.Request(url, headers=self._headers(), method="GET")
+        req_path = f"{self.base_path}/api/v1/files/{urllib.parse.quote(file_id)}/download"
+        conn = self._get_conn()
         h = hashlib.sha256()
         size = 0
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self.ssl_ctx) as resp:
-                tmp = dest_path + ".part"
-                with open(tmp, "wb") as out:
-                    while True:
-                        buf = resp.read(IO_BUF_SIZE)
-                        if not buf:
-                            break
-                        out.write(buf)
-                        h.update(buf)
-                        size += len(buf)
-                os.replace(tmp, dest_path)
+            self.http_requests += 1
+            conn.request("GET", req_path, headers=self._headers())
+            resp = conn.getresponse()
+            if resp.status >= 400:
+                raw = resp.read().decode("utf-8", errors="replace")
+                self.close()
+                raise CliError(f"下载失败 (HTTP {resp.status}): {raw[:200]}", map_http_exit(resp.status), f"HTTP_{resp.status}", resp.status)
+            tmp = dest_path + ".part"
+            with open(tmp, "wb") as out:
+                while True:
+                    buf = resp.read(IO_BUF_SIZE)
+                    if not buf:
+                        break
+                    out.write(buf)
+                    h.update(buf)
+                    size += len(buf)
+            if resp.will_close:
+                self.close()
+            os.replace(tmp, dest_path)
             return size, h.hexdigest()
-        except urllib.error.HTTPError as e:
-            raise CliError(f"下载失败 (HTTP {e.code})", map_http_exit(e.code), f"HTTP_{e.code}", e.code) from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except CliError:
+            raise
+        except (http.client.HTTPException, TimeoutError, OSError) as e:
+            self.close()
             raise CliError(f"下载网络中断：{e}", EXIT_NETWORK, "NETWORK_ERROR") from e
 
 
-def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chunk_size, direct_threshold, max_retries, quiet_progress, stop_after_bytes=None):
+def find_identical_remote_file(client, remote_dir, filename, local_size, local_sha):
+    try:
+        q = urllib.parse.urlencode({"path": remote_dir})
+        _, _, data = client.request_json("GET", f"/api/v1/files?{q}")
+    except CliError as exc:
+        if exc.http_status == 404:
+            return None
+        raise
+    for item in data.get("files", []):
+        if (
+            item.get("name") == filename
+            and int(item.get("size", -1)) == local_size
+            and (item.get("sha256") or "").lower() == local_sha.lower()
+        ):
+            return item
+    return None
+
+
+def upload_one_file(
+    client,
+    cfg_dir,
+    file_path,
+    remote_dir,
+    conflict_policy,
+    chunk_size,
+    direct_threshold,
+    max_retries,
+    quiet_progress,
+    stop_after_bytes=None,
+    simulate_drop_at_bytes=None,
+    skip_existing=False,
+):
     p = pathlib.Path(file_path).resolve()
     if not p.is_file():
         raise CliError(f"本地文件不存在：{file_path}", EXIT_CONFIG, "LOCAL_FILE_NOT_FOUND")
 
-    t0 = time.monotonic()
+    t_hash0 = time.monotonic()
     local_size, local_sha = sha256_file(p)
+    hash_sec = round(max(0.001, time.monotonic() - t_hash0), 3)
     filename = p.name
     st = p.stat()
     fp_raw = f"{p}|{local_size}|{int(st.st_mtime)}|{remote_dir}|{local_sha}"
     fingerprint = hashlib.sha256(fp_raw.encode("utf-8")).hexdigest()[:40]
 
+    req_before = client.http_requests
+    conns_before = client.connections_opened
+
+    # Idempotent re-run dedup: if exact same file (name + size + sha256) already exists in remote_dir
+    if skip_existing:
+        existing_same = find_identical_remote_file(client, remote_dir, filename, local_size, local_sha)
+        if existing_same:
+            return {
+                "ok": True,
+                "skipped": True,
+                "alreadyExists": True,
+                "fileId": existing_same.get("id"),
+                "name": existing_same.get("name"),
+                "remotePath": existing_same.get("path"),
+                "remoteDir": existing_same.get("dirPath") or remote_dir,
+                "localSize": local_size,
+                "remoteSize": int(existing_same.get("size", local_size)),
+                "localSha256": local_sha,
+                "serverSha256": (existing_same.get("sha256") or "").lower(),
+                "verified": True,
+                "isPublic": bool(existing_same.get("isPublic")),
+                "hashSec": hash_sec,
+                "elapsedSec": 0.0,
+                "bytesSentThisRun": 0,
+                "httpRequests": client.http_requests - req_before,
+            }
+
     # Pre-check available capacity
     _, _, storage = client.request_json("GET", "/api/v1/storage")
     max_up = int(storage.get("maxUploadableBytes", 0))
-    if local_size > max_up:
+    rstate = load_resume_state(cfg_dir)
+    existing_entry = rstate.get(fingerprint)
+    # Note: when resuming an active session, its bytes are already reserved on server; check only if fresh!
+    if not existing_entry and local_size > max_up:
         raise CliError(
             f"空间不足：文件 {fmt_size(local_size)} 超出当前可上传容量 {fmt_size(max_up)}",
             EXIT_SPACE,
             "INSUFFICIENT_SPACE",
         )
 
-    rstate = load_resume_state(cfg_dir)
-    existing_entry = rstate.get(fingerprint)
-    use_resumable = (local_size >= direct_threshold) or bool(existing_entry) or (stop_after_bytes is not None)
+    use_resumable = (
+        (local_size >= direct_threshold)
+        or bool(existing_entry)
+        or (stop_after_bytes is not None)
+        or (simulate_drop_at_bytes is not None)
+    )
 
+    t0 = time.monotonic()
     retries = 0
     resumed = False
     file_rec = None
+    start_offset = 0
+    bytes_sent_this_run = 0
+    duplicate_bytes_resent = 0
+    chunk_count = 0
+    first_chunk_sec = None
+    last_chunk_sec = None
+    peak_chunk_bps = 0
+    complete_sec = 0.0
+    upload_id = None
+    drop_fired = False
 
     if not use_resumable:
         while True:
@@ -430,6 +586,8 @@ def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chu
                         "localSha256": local_sha,
                     }
                 file_rec = resp.get("file", {})
+                bytes_sent_this_run = local_size
+                chunk_count = 1
                 break
             except CliError as exc:
                 if exc.exit_code == EXIT_NETWORK and retries < max_retries:
@@ -438,7 +596,6 @@ def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chu
                     continue
                 raise
     else:
-        # Ensure / resume session
         upload_id = existing_entry.get("uploadId") if existing_entry else None
         offset = 0
         if upload_id:
@@ -486,13 +643,33 @@ def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chu
             }
             save_resume_state(cfg_dir, rstate)
 
-        bytes_sent_this_run = 0
+        start_offset = offset
         while offset < local_size:
             to_send = min(chunk_size, local_size - offset)
             if stop_after_bytes is not None and bytes_sent_this_run >= stop_after_bytes:
                 raise CliError(f"已按测试参数在 {offset}/{local_size} 字节处中断", EXIT_NETWORK, "TEST_INTERRUPTED")
+            sim_drop_arg = None
+            if (
+                simulate_drop_at_bytes is not None
+                and not drop_fired
+                and offset + to_send >= simulate_drop_at_bytes
+            ):
+                sim_drop_arg = max(IO_BUF_SIZE, min(to_send - IO_BUF_SIZE, simulate_drop_at_bytes - offset))
+                if sim_drop_arg <= 0:
+                    sim_drop_arg = IO_BUF_SIZE
+                drop_fired = True
+
+            tc0 = time.monotonic()
             try:
-                up_info = client.patch_chunk_stream(upload_id, str(p), offset, to_send)
+                up_info = client.patch_chunk_stream(
+                    upload_id, str(p), offset, to_send, simulate_drop_after=sim_drop_arg
+                )
+                tc_sec = max(0.0005, time.monotonic() - tc0)
+                if first_chunk_sec is None:
+                    first_chunk_sec = round(tc_sec, 4)
+                last_chunk_sec = round(tc_sec, 4)
+                peak_chunk_bps = max(peak_chunk_bps, int(to_send / tc_sec))
+                chunk_count += 1
                 offset = int(up_info.get("offset", offset + to_send))
                 bytes_sent_this_run += to_send
                 if not quiet_progress:
@@ -508,15 +685,20 @@ def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chu
                         flush=True,
                     )
             except CliError as exc:
-                if exc.http_status == 409 and getattr(exc, "server_offset", None) is not None:
+                if exc.http_status == 409 and exc.server_offset is not None:
                     offset = exc.server_offset
-                    retries += 1
                     continue
-                if exc.exit_code in (EXIT_NETWORK, EXIT_CHECKSUM) and retries < max_retries:
+                if exc.exit_code == EXIT_NETWORK and retries < max_retries:
                     retries += 1
-                    time.sleep(min(15, 1.5 ** retries))
+                    if sim_drop_arg is not None:
+                        duplicate_bytes_resent += sim_drop_arg
+                    time.sleep(min(10, 1.0 * retries))
+                    # Re-sync authoritative offset from server via HEAD before resending!
                     try:
-                        offset = client.head_offset(upload_id)
+                        srv_off = client.head_offset(upload_id)
+                        if srv_off > offset:
+                            bytes_sent_this_run += (srv_off - offset)
+                        offset = srv_off
                     except CliError:
                         pass
                     continue
@@ -526,6 +708,7 @@ def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chu
             print("", file=sys.stderr)
 
         # Complete & server-side SHA-256 verification (idempotent)
+        t_comp0 = time.monotonic()
         while True:
             try:
                 _, _, comp = client.request_json(
@@ -545,6 +728,7 @@ def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chu
                     time.sleep(min(15, 1.5 ** retries))
                     continue
                 raise
+        complete_sec = round(max(0.001, time.monotonic() - t_comp0), 3)
 
         rstate.pop(fingerprint, None)
         save_resume_state(cfg_dir, rstate)
@@ -559,7 +743,8 @@ def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chu
             "SHA256_MISMATCH",
         )
 
-    elapsed = max(0.001, time.monotonic() - t0)
+    transfer_elapsed = max(0.001, time.monotonic() - t0)
+    eff_bytes = bytes_sent_this_run if resumed else local_size
     return {
         "ok": True,
         "fileId": file_rec.get("id"),
@@ -572,8 +757,21 @@ def upload_one_file(client, cfg_dir, file_path, remote_dir, conflict_policy, chu
         "serverSha256": server_sha,
         "verified": verified,
         "isPublic": bool(file_rec.get("isPublic")),
-        "elapsedSec": round(elapsed, 3),
-        "avgSpeedBytesPerSec": int(local_size / elapsed),
+        "hashSec": hash_sec,
+        "elapsedSec": round(transfer_elapsed, 3),
+        "avgSpeedBytesPerSec": int(eff_bytes / transfer_elapsed),
+        "peakSpeedBytesPerSec": peak_chunk_bps or int(eff_bytes / transfer_elapsed),
+        "chunkSize": chunk_size,
+        "chunkCount": chunk_count,
+        "firstChunkSec": first_chunk_sec,
+        "lastChunkSec": last_chunk_sec,
+        "completeSec": complete_sec,
+        "startOffset": start_offset,
+        "bytesSentThisRun": bytes_sent_this_run,
+        "duplicateBytesResent": duplicate_bytes_resent,
+        "httpRequests": client.http_requests - req_before,
+        "connectionsOpened": client.connections_opened - conns_before,
+        "uploadIdPrefix": (upload_id[:8] if upload_id else None),
         "retries": retries,
         "resumed": resumed,
         "resumableMode": use_resumable,
@@ -602,26 +800,45 @@ def main():
     p_up.add_argument("files", nargs="+", help="本地文件路径")
     p_up.add_argument("--dir", dest="remote_dir", default="/", help="目标网盘逻辑目录（自动创建）")
     p_up.add_argument("--conflict", default="rename", choices=["rename", "fail", "skip"], help="同名冲突策略（默认 rename）")
-    p_up.add_argument("--chunk-size", default="4M", help="分片大小（默认 4M）")
-    p_up.add_argument("--direct-threshold", default="4M", help="超过此大小自动走分片断点续传（默认 4M）")
+    p_up.add_argument("--chunk-size", default="8M", help="分片大小（默认 8M）")
+    p_up.add_argument("--direct-threshold", default="8M", help="超过此大小自动走分片断点续传（默认 8M）")
     p_up.add_argument("--retries", type=int, default=5, help="网络错误重试次数（默认 5）")
+    p_up.add_argument("--skip-existing", action="store_true", help="若目标目录已存在同名同大小同 SHA256 文件则直接跳过")
     p_up.add_argument("--stop-after-bytes", type=int, default=None, help=argparse.SUPPRESS)
+    p_up.add_argument("--simulate-drop-at-bytes", type=int, default=None, help=argparse.SUPPRESS)
 
     p_res = sub.add_parser("resume", help="继续本地记录中未完成的断点续传任务")
-    p_res.add_argument("--retries", type=int, default=5)
+    p_res.add_argument("--retries", type=int, default=5, help="网络错误重试次数（默认 5）")
 
-    p_dl = sub.add_parser("download", help="按文件 ID 下载并输出 SHA256")
+    p_dl = sub.add_parser("download", help="下载指定文件并核验 SHA256")
     p_dl.add_argument("file_id", help="文件 ID")
-    p_dl.add_argument("-o", "--output", help="本地保存路径（默认使用远程文件名）")
+    p_dl.add_argument("-o", "--output", help="本地输出路径")
 
-    p_ver = sub.add_parser("verify", help="触发服务端实盘重算 SHA256 并可选比对本地文件")
+    p_ver = sub.add_parser("verify", help="对服务端实体重新计算 SHA256 并可选比对本地文件")
     p_ver.add_argument("file_id", help="文件 ID")
-    p_ver.add_argument("--local", help="可选：本地源文件路径进行双端比对")
+    p_ver.add_argument("--local", help="待比对的本地文件路径")
 
-    p_rm = sub.add_parser("rm", help="按文件 ID 删除远程文件")
+    p_ren = sub.add_parser("rename", help="重命名指定文件")
+    p_ren.add_argument("file_id", help="文件 ID")
+    p_ren.add_argument("new_name", help="新文件名")
+
+    p_mv = sub.add_parser("mv", help="移动指定文件到目标逻辑目录")
+    p_mv.add_argument("file_id", help="文件 ID")
+    p_mv.add_argument("--to", dest="target_dir", required=True, help="目标目录路径（自动创建）")
+    p_mv.add_argument("--conflict", default="rename", choices=["rename", "cancel", "skip"], help="同名冲突策略（默认 rename）")
+
+    p_sh = sub.add_parser("share", help="开启或取消文件公开分享")
+    p_sh.add_argument("file_id", help="文件 ID")
+    p_sh.add_argument("--private", action="store_true", help="取消公开分享，恢复私密")
+
+    p_can = sub.add_parser("cancel", help="取消指定分片上传会话并释放预留空间")
+    p_can.add_argument("upload_id", help="上传任务 ID")
+
+    p_rm = sub.add_parser("rm", help="删除指定文件")
     p_rm.add_argument("file_id", help="文件 ID")
 
     args = parser.parse_args()
+    client = None
     try:
         base_url, api_key, cfg_dir = load_config(args.config, args.profile)
         client = DxwpClient(base_url, api_key, timeout=args.timeout)
@@ -632,8 +849,8 @@ def main():
                 print(json.dumps(data, ensure_ascii=False, indent=2))
             else:
                 st = data.get("storage", {})
-                print(f"用户：{data.get('username')}（角色：{data.get('role')}，状态：{data.get('status')}）")
-                print(f"已用：{fmt_size(st.get('usedBytes'))} / 配额：{'不限' if st.get('quotaBytes') is None else fmt_size(st.get('quotaBytes'))}")
+                q_txt = "不限" if st.get("quotaBytes") is None else fmt_size(st.get("quotaBytes"))
+                print(f"用户：{data['username']} ({data['role']}) | 状态：{data['status']} | 已用：{fmt_size(st.get('usedBytes', 0))} / {q_txt}")
             sys.exit(EXIT_OK)
 
         if args.cmd == "status":
@@ -641,37 +858,41 @@ def main():
             if args.json:
                 print(json.dumps(data, ensure_ascii=False, indent=2))
             else:
-                print(f"已用空间：{fmt_size(data.get('usedBytes'))}（进行中预留：{fmt_size(data.get('reservedBytes'))}）")
-                print(f"用户配额：{'不限' if data.get('quotaBytes') is None else fmt_size(data.get('quotaBytes'))}")
-                print(f"当前可上传上限：{fmt_size(data.get('maxUploadableBytes'))}")
+                q_txt = "不限" if data.get("quotaBytes") is None else fmt_size(data.get("quotaBytes"))
+                print(
+                    f"已用：{fmt_size(data.get('usedBytes', 0))} | 配额：{q_txt} | "
+                    f"预留上传：{fmt_size(data.get('reservedBytes', 0))} | "
+                    f"当前最大可上传：{fmt_size(data.get('maxUploadableBytes', 0))}"
+                )
             sys.exit(EXIT_OK)
 
         if args.cmd == "ls":
-            qs = urllib.parse.urlencode({"path": args.path})
-            _, _, data = client.request_json("GET", f"/api/v1/files?{qs}")
+            q = urllib.parse.urlencode({"path": args.path})
+            _, _, fdata = client.request_json("GET", f"/api/v1/folders?{q}")
+            _, _, idata = client.request_json("GET", f"/api/v1/files?{q}")
+            out = {"path": args.path, "folders": fdata.get("folders", []), "files": idata.get("files", [])}
             if args.json:
-                print(json.dumps(data, ensure_ascii=False, indent=2))
+                print(json.dumps(out, ensure_ascii=False, indent=2))
             else:
-                print(f"目录：{data.get('path')}")
-                for d in data.get("folders", []):
-                    print(f"  [DIR ] {d['name']}  (id={d['id']})")
-                for f in data.get("files", []):
-                    pub = "公开" if f.get("isPublic") else "私密"
-                    print(f"  [FILE] {f['name']}  {fmt_size(f['size'])}  [{pub}]  id={f['id']}")
+                print(f"目录：{args.path}")
+                for d in out["folders"]:
+                    print(f"  [DIR]  {d['name']}  (id={d['id']})")
+                for f in out["files"]:
+                    vis = "公开" if f.get("isPublic") else "私密"
+                    print(f"  [FILE] {f['name']}  {fmt_size(f['size'])}  {vis}  (id={f['id']})")
             sys.exit(EXIT_OK)
 
         if args.cmd == "mkdir":
-            _, _, data = client.request_json("POST", "/api/v1/folders", body={"path": args.path, "ensure": True})
+            _, _, data = client.request_json("POST", "/api/v1/folders/ensure-path", body={"path": args.path})
             if args.json:
                 print(json.dumps(data, ensure_ascii=False, indent=2))
             else:
-                fd = data.get("folder", {})
-                print(f"目录已就绪：{fd.get('path')} (id={fd.get('id')})")
+                print(f"目录就绪：{data['path']} (folderId={data['folderId']})")
             sys.exit(EXIT_OK)
 
         if args.cmd == "upload":
-            chunk_sz = parse_size(args.chunk_size)
-            direct_th = parse_size(args.direct_threshold)
+            chunk_size = parse_size(args.chunk_size)
+            direct_threshold = parse_size(args.direct_threshold)
             results = []
             for fp in args.files:
                 res = upload_one_file(
@@ -680,11 +901,13 @@ def main():
                     fp,
                     args.remote_dir,
                     args.conflict,
-                    chunk_sz,
-                    direct_th,
+                    chunk_size,
+                    direct_threshold,
                     args.retries,
                     quiet_progress=args.json,
                     stop_after_bytes=args.stop_after_bytes,
+                    simulate_drop_at_bytes=args.simulate_drop_at_bytes,
+                    skip_existing=args.skip_existing,
                 )
                 results.append(res)
             if args.json:
@@ -692,11 +915,11 @@ def main():
             else:
                 for r in results:
                     if r.get("skipped"):
-                        print(f"已跳过同名文件：{r['name']}")
+                        tag = "已存在相同文件，跳过" if r.get("alreadyExists") else "同名跳过"
+                        print(f"[SKIP] {r['name']} -> {r['remoteDir']} ({tag})")
                         continue
-                    print("上传成功")
-                    print(f"  网盘目标路径：{r['remotePath']}")
-                    print(f"  文件 ID：{r['fileId']}")
+                    print("上传结果：成功")
+                    print(f"  网盘目录：{r['remoteDir']}")
                     print(f"  文件名：{r['name']}")
                     print(f"  源文件大小：{r['localSize']} B（{fmt_size(r['localSize'])}）")
                     print(f"  服务端大小：{r['remoteSize']} B")
@@ -704,7 +927,10 @@ def main():
                     print(f"  服务端 SHA256：{r['serverSha256']}")
                     print(f"  校验状态：{'一致 (VERIFIED)' if r['verified'] else '不一致'}")
                     print(f"  访问权限：{'公开' if r['isPublic'] else '默认私密'}")
-                    print(f"  耗时：{r['elapsedSec']} s | 平均速度：{fmt_size(r['avgSpeedBytesPerSec'])}/s | 重试：{r['retries']} | 续传：{'是' if r['resumed'] else '否'}")
+                    print(
+                        f"  耗时：{r['elapsedSec']} s | 平均速度：{fmt_size(r['avgSpeedBytesPerSec'])}/s | "
+                        f"分片：{r['chunkCount']} | 重试：{r['retries']} | 续传：{'是' if r['resumed'] else '否'}"
+                    )
             sys.exit(EXIT_OK)
 
         if args.cmd == "resume":
@@ -721,7 +947,7 @@ def main():
                     entry["filePath"],
                     entry["remoteDir"],
                     entry.get("conflictPolicy", "rename"),
-                    int(entry.get("chunkSize", 4 * 1024 * 1024)),
+                    int(entry.get("chunkSize", 8 * 1024 * 1024)),
                     0,
                     args.retries,
                     quiet_progress=args.json,
@@ -779,12 +1005,47 @@ def main():
                     print(f"本地比对结果：{'一致 (MATCHED)' if out['matched'] else '不一致 (MISMATCH)'}")
             sys.exit(EXIT_OK if out["ok"] else EXIT_CHECKSUM)
 
-        if args.cmd == "rm":
-            _, _, data = client.request_json("DELETE", f"/api/v1/files/{urllib.parse.quote(args.file_id)}")
+        if args.cmd == "rename":
+            _, _, data = client.request_json("PATCH", f"/api/v1/files/{urllib.parse.quote(args.file_id)}", body={"name": args.new_name})
+            print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else f"已重命名：{data['file']['name']}")
+            sys.exit(EXIT_OK)
+
+        if args.cmd == "mv":
+            _, _, dst = client.request_json("POST", "/api/v1/folders/ensure-path", body={"path": args.target_dir})
+            _, _, data = client.request_json(
+                "POST",
+                "/api/v1/items/move",
+                body={
+                    "category": "drive",
+                    "items": [{"type": "file", "id": args.file_id}],
+                    "folderId": dst["folderId"],
+                    "conflictPolicy": args.conflict,
+                },
+            )
+            print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else f"移动完成：{args.file_id} -> {dst['path']}")
+            sys.exit(EXIT_OK)
+
+        if args.cmd == "share":
+            is_pub = not args.private
+            _, _, data = client.request_json("POST", f"/api/v1/files/{urllib.parse.quote(args.file_id)}/share", body={"isPublic": is_pub})
+            finfo = data.get("file", {})
             if args.json:
                 print(json.dumps(data, ensure_ascii=False, indent=2))
             else:
-                print(f"已删除文件：{args.file_id}")
+                if is_pub:
+                    print(f"已开启公开分享：shareUrl={finfo.get('shareUrl')} publicUrl={finfo.get('publicUrl')}")
+                else:
+                    print(f"已取消公开分享：{args.file_id}")
+            sys.exit(EXIT_OK)
+
+        if args.cmd == "cancel":
+            _, _, data = client.request_json("DELETE", f"/api/v1/uploads/{urllib.parse.quote(args.upload_id)}")
+            print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else f"已取消上传：{args.upload_id}")
+            sys.exit(EXIT_OK)
+
+        if args.cmd == "rm":
+            _, _, data = client.request_json("DELETE", f"/api/v1/files/{urllib.parse.quote(args.file_id)}")
+            print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else f"已删除文件：{args.file_id}")
             sys.exit(EXIT_OK)
 
     except CliError as exc:
@@ -793,6 +1054,9 @@ def main():
         else:
             print(f"[ERROR] ({exc.code}) {exc.message}", file=sys.stderr)
         sys.exit(exc.exit_code)
+    finally:
+        if client is not None:
+            client.close()
 
 
 if __name__ == "__main__":

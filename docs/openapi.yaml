@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: dx-wp AI & File Relay API
-  version: 2.1.0-rc.1
+  version: 2.1.0-rc.2
   description: >
     Versioned Bearer-authenticated REST API for dx-wp (R2 Drive Personal Edition).
     Designed for automated AI project backup relay, resumable chunked uploads,
@@ -219,3 +219,22 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { description: Updated share state }
+
+  /api/v1/folders/{folderId}/share:
+    post:
+      summary: Enable or revoke public sharing for a drive folder
+      parameters:
+        - name: folderId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                isPublic: { type: boolean, default: true }
+      responses:
+        '200': { description: Updated folder metadata with shareUrl }
