@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
-"""Manual full backup & restore CLI for dx-wp (R2 Drive).
+"""Low-resource manual full backup & restore CLI for dx-wp (R2 Drive).
 
-Consistency model:
-  Coordinates cross-process point-in-time snapshots with the running app via an
-  advisory POSIX flock on `<data_dir>/.dxwp-write.lock` (app acquires LOCK_SH on
-  mutations; backup acquires LOCK_EX strictly around SQLite Online Backup API +
-  storage entity staging, then releases LOCK_EX before SHA256 hashing and tar.gz
-  compression). Zero external daemons, zero cron/systemd timers.
-
-Safety guarantees:
-  - Excludes server infrastructure secrets (Caddy certs, SSH keys, .env files).
-  - Pre-checks output directory write permission and free disk space.
-  - Writes archive to hidden `.tmp` file, fsyncs, sets 0600, and atomically replaces
-    target only after complete verification (never corrupts a previous valid backup).
-  - Restore refuses non-empty target directories by default and verifies DB & every
-    file SHA256 before moving into target.
+Consistency & Low-Resource Model (v2.1.0):
+  - Coordinates point-in-time snapshots with the running app via advisory POSIX flock on
+    `<data_dir>/.dxwp-write.lock` (app holds LOCK_SH; backup holds LOCK_EX strictly around
+    SQLite Online Backup API + same-FS hardlink snapshot of DB-referenced storage entities).
+  - Hardlink snapshotting eliminates 2x storage copy disk amplification and shrinks LOCK_EX
+    hold time to milliseconds on same-filesystem deployments (gracefully falls back to
+    streaming copy on cross-filesystem targets).
+  - Supports `--compression none|fast|default` (default `fast`, gzip level 1) to protect
+    1 vCPU / 1 GB RAM VPS from CPU/IO spikes; restore auto-detects `.tar` and `.tar.gz`.
+  - Prevents concurrent backups via `.dxwp-backup.lock`, rejects output paths inside data_dir,
+    excludes incomplete `uploads/*.part`, and never enables cron/systemd timers.
 """
 import argparse
 import contextlib
@@ -32,16 +29,15 @@ import tempfile
 import time
 from pathlib import Path
 
-
-FORMAT_VERSION = 1
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parent.parent
+IO_BUF = 65536
 
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         while True:
-            chunk = f.read(65536)
+            chunk = f.read(IO_BUF)
             if not chunk:
                 break
             h.update(chunk)
@@ -54,6 +50,25 @@ def git_head_short() -> str:
         return out.decode().strip()
     except Exception:
         return "unknown"
+
+
+@contextlib.contextmanager
+def backup_concurrency_lock(lock_dir: Path):
+    lock_path = lock_dir / ".dxwp-backup.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EACCES):
+                raise RuntimeError("已有另一个手动备份任务正在运行，已拒绝并发备份") from exc
+            raise
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 @contextlib.contextmanager
@@ -80,30 +95,47 @@ def exclusive_snapshot_lock(data_dir: Path, timeout_sec: float = 30.0):
             os.close(fd)
 
 
-def sqlite_online_backup(src_db: Path, dst_db: Path) -> None:
-    src = sqlite3.connect(f"file:{src_db.as_posix()}?mode=ro", uri=True, timeout=30)
-    dst = sqlite3.connect(str(dst_db), timeout=30)
+def sqlite_online_backup(src_db: Path, dst_db: Path):
+    src_conn = sqlite3.connect(str(src_db), timeout=15)
+    dst_conn = sqlite3.connect(str(dst_db))
     try:
-        src.backup(dst)
-        dst.commit()
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
     finally:
-        dst.close()
-        src.close()
+        dst_conn.close()
+        src_conn.close()
 
 
-def create_backup(data_dir: str, output_path: str, lock_timeout: float = 30.0) -> dict:
+def create_backup(
+    data_dir: str,
+    output_path: str,
+    lock_timeout: float = 30.0,
+    compression: str = "fast",
+    low_priority: bool = True,
+) -> dict:
     src_base = Path(data_dir).resolve()
     src_db = src_base / "drive.sqlite3"
     src_storage = src_base / "storage"
     out_file = Path(output_path).resolve()
-    out_file.parent.mkdir(parents=True, exist_ok=True)
 
+    if compression not in ("none", "fast", "default"):
+        raise ValueError(f"不支持的压缩级别: {compression}")
+    if out_file == src_base or src_base in out_file.parents:
+        raise ValueError(f"备份输出路径不得位于源数据目录内部: {out_file}")
+
+    out_file.parent.mkdir(parents=True, exist_ok=True)
     if not src_db.is_file():
         raise FileNotFoundError(f"源数据库不存在: {src_db}")
     if not os.access(out_file.parent, os.W_OK | os.X_OK):
         raise PermissionError(f"目标目录无写入权限: {out_file.parent}")
 
-    # Estimate size & pre-check disk space
+    if low_priority and hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
+
+    # Pre-check disk space: hardlink snapshot needs ~1.15x output size instead of 2.25x
     est_bytes = src_db.stat().st_size
     if src_storage.is_dir():
         for root, _, names in os.walk(src_storage):
@@ -112,151 +144,180 @@ def create_backup(data_dir: str, output_path: str, lock_timeout: float = 30.0) -
                     est_bytes += Path(root, n).stat().st_size
                 except FileNotFoundError:
                     pass
+
+    same_fs = False
+    try:
+        same_fs = os.stat(src_base).st_dev == os.stat(out_file.parent).st_dev
+    except OSError:
+        same_fs = False
+
     free_out = shutil.disk_usage(out_file.parent).free
     min_free_override = int(os.environ.get("DXWP_BACKUP_MIN_FREE_BYTES", "0") or "0")
-    required = max(int(est_bytes * 2.25) + 10 * 1024 * 1024, min_free_override)
+    mult = 1.2 if same_fs else 2.15
+    required = max(int(est_bytes * mult) + 10 * 1024 * 1024, min_free_override)
     if free_out < required:
         raise RuntimeError(f"目标磁盘剩余空间不足: 可用 {free_out} B, 预估需要 {required} B")
 
-    tmp_archive = out_file.with_name(f".{out_file.name}.{os.getpid()}.tmp")
-    staging = Path(tempfile.mkdtemp(prefix="dxwp-backup-stage-", dir=out_file.parent))
-    hook_delay_ms = int(os.environ.get("DXWP_BACKUP_HOOK_AFTER_DB_MS", "0") or "0")
-    try:
-        os.chmod(staging, 0o700)
-        staged_db = staging / "drive.sqlite3"
-        staged_storage = staging / "storage"
-        staged_storage.mkdir(mode=0o700, exist_ok=True)
+    with backup_concurrency_lock(out_file.parent):
+        tmp_archive = out_file.with_name(f".{out_file.name}.{os.getpid()}.tmp")
+        # Prefer staging on same FS as src_base when writable so hardlinks use 0 extra bytes!
+        stage_parent = src_base if os.access(src_base, os.W_OK | os.X_OK) else out_file.parent
+        staging = Path(tempfile.mkdtemp(prefix=".dxwp-bkstage-", dir=stage_parent))
+        hook_delay_ms = int(os.environ.get("DXWP_BACKUP_HOOK_AFTER_DB_MS", "0") or "0")
+        used_hardlinks = False
+        try:
+            os.chmod(staging, 0o700)
+            staged_db = staging / "drive.sqlite3"
+            staged_storage = staging / "storage"
+            staged_storage.mkdir(mode=0o700, exist_ok=True)
 
-        # --- POINT-IN-TIME CONSISTENT SNAPSHOT WINDOW (LOCK_EX) ---
-        t0 = time.monotonic()
-        with exclusive_snapshot_lock(src_base, timeout_sec=lock_timeout):
-            sqlite_online_backup(src_db, staged_db)
-            if hook_delay_ms > 0:
-                time.sleep(hook_delay_ms / 1000.0)
+            # --- POINT-IN-TIME CONSISTENT SNAPSHOT WINDOW (LOCK_EX) ---
+            t0 = time.monotonic()
+            with exclusive_snapshot_lock(src_base, timeout_sec=lock_timeout):
+                sqlite_online_backup(src_db, staged_db)
+                if hook_delay_ms > 0:
+                    time.sleep(hook_delay_ms / 1000.0)
+
+                conn = sqlite3.connect(str(staged_db))
+                conn.row_factory = sqlite3.Row
+                try:
+                    db_files = [dict(r) for r in conn.execute("SELECT id, name, storage_path, size FROM files").fetchall()]
+                finally:
+                    conn.close()
+
+                staged_entries = []
+                copied_rel = set()
+                for row in db_files:
+                    sp = Path(row["storage_path"]).resolve()
+                    if not sp.is_file():
+                        raise FileNotFoundError(f"数据库引用的文件实体缺失: {row['id']} -> {sp}")
+                    try:
+                        rel = sp.relative_to(src_storage.resolve())
+                    except ValueError:
+                        rel = Path(sp.parent.name) / sp.name
+                    rel_posix = rel.as_posix()
+                    if rel_posix in copied_rel:
+                        continue
+                    dst_file = staged_storage / rel
+                    dst_file.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.link(sp, dst_file)
+                        used_hardlinks = True
+                    except OSError:
+                        shutil.copy2(sp, dst_file)
+                    sz = dst_file.stat().st_size
+                    if sz != int(row["size"]):
+                        raise RuntimeError(f"文件大小与数据库记录不一致: {row['id']} (db={row['size']}, disk={sz})")
+                    copied_rel.add(rel_posix)
+                    staged_entries.append((row["id"], f"storage/{rel_posix}", dst_file, sz))
+            lock_hold_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            # --- END SNAPSHOT WINDOW ---
 
             conn = sqlite3.connect(str(staged_db))
             conn.row_factory = sqlite3.Row
             try:
-                db_files = [dict(r) for r in conn.execute("SELECT id, name, storage_path, size FROM files").fetchall()]
+                integ = [r[0] for r in conn.execute("PRAGMA integrity_check").fetchall()]
+                if integ != ["ok"]:
+                    raise RuntimeError(f"数据库快照完整性校验失败: {integ}")
+                user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+                has_mig = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone())
+                migrations = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()] if has_mig else []
+                counts = {
+                    "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+                    "sessions": conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+                    "folders": conn.execute("SELECT COUNT(*) FROM folders").fetchone()[0],
+                    "files": conn.execute("SELECT COUNT(*) FROM files").fetchone()[0],
+                }
             finally:
                 conn.close()
 
-            staged_entries = []
-            copied_rel = set()
-            for row in db_files:
-                sp = Path(row["storage_path"]).resolve()
-                if not sp.is_file():
-                    raise FileNotFoundError(f"数据库引用的文件实体缺失: {row['id']} -> {sp}")
-                try:
-                    rel = sp.relative_to(src_storage.resolve())
-                except ValueError:
-                    rel = Path(sp.parent.name) / sp.name
-                rel_posix = rel.as_posix()
-                if rel_posix in copied_rel:
-                    continue
-                dst_file = staged_storage / rel
-                dst_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(sp, dst_file)
-                sz = dst_file.stat().st_size
-                if sz != int(row["size"]):
-                    raise RuntimeError(f"文件大小与数据库记录不一致: {row['id']} (db={row['size']}, disk={sz})")
-                copied_rel.add(rel_posix)
-                staged_entries.append((row["id"], f"storage/{rel_posix}", dst_file, sz))
-        lock_hold_ms = round((time.monotonic() - t0) * 1000.0, 1)
-        # --- END SNAPSHOT WINDOW (normal app writes resume immediately) ---
+            db_sha = sha256_file(staged_db)
+            manifest_files = []
+            total_storage_bytes = 0
+            for fid, arc_path, disk_path, sz in staged_entries:
+                manifest_files.append({
+                    "fileId": fid,
+                    "archivePath": arc_path,
+                    "size": sz,
+                    "sha256": sha256_file(disk_path),
+                })
+                total_storage_bytes += sz
 
-        # Verify snapshot DB integrity, compute SHA256s, and package outside lock
-        conn = sqlite3.connect(str(staged_db))
-        conn.row_factory = sqlite3.Row
-        try:
-            integ = [r[0] for r in conn.execute("PRAGMA integrity_check").fetchall()]
-            if integ != ["ok"]:
-                raise RuntimeError(f"数据库快照完整性校验失败: {integ}")
-            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
-            has_mig = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").fetchone())
-            migrations = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()] if has_mig else []
-            counts = {
-                "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
-                "sessions": conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
-                "folders": conn.execute("SELECT COUNT(*) FROM folders").fetchone()[0],
-                "files": conn.execute("SELECT COUNT(*) FROM files").fetchone()[0],
+            manifest = {
+                "formatVersion": 2,
+                "brand": "dx-wp",
+                "createdAt": int(time.time()),
+                "gitCommit": git_head_short(),
+                "consistencyModel": "cross-process-flock-point-in-time",
+                "snapshotStrategy": "hardlink-stream" if used_hardlinks else "copy-stream",
+                "compression": compression,
+                "lockHoldMs": lock_hold_ms,
+                "sourceDataDir": str(src_base),
+                "schemaUserVersion": user_version,
+                "schemaMigrations": migrations,
+                "counts": counts,
+                "database": {
+                    "archivePath": "drive.sqlite3",
+                    "size": staged_db.stat().st_size,
+                    "sha256": db_sha,
+                },
+                "files": manifest_files,
+                "totalStorageBytes": total_storage_bytes,
             }
+            manifest_path = staging / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            if compression == "none":
+                tar_ctx = tarfile.open(tmp_archive, "w")
+            elif compression == "fast":
+                tar_ctx = tarfile.open(tmp_archive, "w:gz", compresslevel=1)
+            else:
+                tar_ctx = tarfile.open(tmp_archive, "w:gz", compresslevel=6)
+
+            with tar_ctx as tf:
+                tf.add(manifest_path, arcname="manifest.json")
+                tf.add(staged_db, arcname="drive.sqlite3")
+                for _, arc_path, disk_path, _ in staged_entries:
+                    tf.add(disk_path, arcname=arc_path)
+
+            with open(tmp_archive, "rb") as f:
+                os.fsync(f.fileno())
+            os.chmod(tmp_archive, 0o600)
+            os.replace(tmp_archive, out_file)
+
+            return {
+                "ok": True,
+                "output": str(out_file),
+                "consistencyModel": "cross-process-flock-point-in-time",
+                "snapshotStrategy": manifest["snapshotStrategy"],
+                "compression": compression,
+                "lockHoldMs": lock_hold_ms,
+                "archiveSize": out_file.stat().st_size,
+                "archiveSha256": sha256_file(out_file),
+                "counts": counts,
+                "totalStorageBytes": total_storage_bytes,
+                "schemaUserVersion": user_version,
+            }
+        except Exception:
+            try:
+                if tmp_archive.exists():
+                    tmp_archive.unlink()
+            except OSError:
+                pass
+            raise
         finally:
-            conn.close()
-
-        manifest_files = []
-        total_storage_bytes = 0
-        for file_id, rel_path, dst_file, sz in staged_entries:
-            total_storage_bytes += sz
-            manifest_files.append({
-                "fileId": file_id,
-                "relPath": rel_path,
-                "size": sz,
-                "sha256": sha256_file(dst_file),
-            })
-
-        if os.environ.get("DXWP_BACKUP_SIMULATE_ABORT") == "1":
-            raise RuntimeError("simulated mid-backup abort")
-
-        db_sha = sha256_file(staged_db)
-        manifest = {
-            "formatVersion": FORMAT_VERSION,
-            "brand": "dx-wp",
-            "consistencyModel": "cross-process-flock-point-in-time",
-            "createdAt": int(time.time()),
-            "appCommit": git_head_short(),
-            "schemaUserVersion": user_version,
-            "schemaMigrations": migrations,
-            "counts": counts,
-            "dbSize": staged_db.stat().st_size,
-            "dbSha256": db_sha,
-            "totalStorageBytes": total_storage_bytes,
-            "files": manifest_files,
-        }
-        manifest_path = staging / "manifest.json"
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-
-        with tarfile.open(tmp_archive, "w:gz") as tar:
-            tar.add(manifest_path, arcname="manifest.json")
-            tar.add(staged_db, arcname="drive.sqlite3")
-            for item in manifest_files:
-                tar.add(staging / item["relPath"], arcname=item["relPath"])
-
-        with tmp_archive.open("rb") as f:
-            os.fsync(f.fileno())
-        os.chmod(tmp_archive, 0o600)
-        os.replace(tmp_archive, out_file)
-
-        return {
-            "ok": True,
-            "output": str(out_file),
-            "consistencyModel": "cross-process-flock-point-in-time",
-            "lockHoldMs": lock_hold_ms,
-            "archiveSize": out_file.stat().st_size,
-            "archiveSha256": sha256_file(out_file),
-            "counts": counts,
-            "totalStorageBytes": total_storage_bytes,
-            "schemaUserVersion": user_version,
-        }
-    except Exception:
-        if tmp_archive.exists():
-            tmp_archive.unlink()
-        raise
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(staging, ignore_errors=True)
 
 
-def _safe_extract_tar(tar: tarfile.TarFile, dest: Path) -> None:
+def _safe_extract_tar(tf: tarfile.TarFile, dest: Path):
     dest_resolved = dest.resolve()
-    for member in tar.getmembers():
-        if member.issym() or member.islnk() or member.isdev() or member.isfifo():
-            raise RuntimeError(f"备份包包含非法特殊文件: {member.name}")
+    for member in tf.getmembers():
+        if member.isdev() or member.issym() or member.islnk():
+            raise RuntimeError(f"备份包包含不允许的特殊文件项: {member.name}")
         target = (dest / member.name).resolve()
-        try:
-            target.relative_to(dest_resolved)
-        except ValueError:
+        if not str(target).startswith(str(dest_resolved) + os.sep) and target != dest_resolved:
             raise RuntimeError(f"备份包存在路径穿越风险: {member.name}")
-    tar.extractall(dest)
+    tf.extractall(dest)
 
 
 def restore_backup(backup_path: str, target_dir: str, force: bool = False) -> dict:
@@ -268,114 +329,135 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False) -> di
     if target.exists():
         existing_entries = list(target.iterdir())
         if existing_entries and not force:
-            raise RuntimeError(f"目标目录非空，默认禁止覆盖（如需覆盖请显式传入 --force）: {target}")
+            raise RuntimeError(f"目标目录非空，默认拒绝覆盖: {target}（如确需覆盖请确认已停服并使用 --force）")
     else:
         target.mkdir(parents=True, exist_ok=True)
 
     staging = Path(tempfile.mkdtemp(prefix="dxwp-restore-stage-", dir=target.parent))
     try:
         os.chmod(staging, 0o700)
-        with tarfile.open(archive, "r:gz") as tar:
-            _safe_extract_tar(tar, staging)
+        with tarfile.open(archive, "r:*") as tf:
+            _safe_extract_tar(tf, staging)
 
         manifest_path = staging / "manifest.json"
-        staged_db = staging / "drive.sqlite3"
-        if not manifest_path.is_file() or not staged_db.is_file():
-            raise RuntimeError("备份包缺少 manifest.json 或 drive.sqlite3")
-
+        if not manifest_path.is_file():
+            raise RuntimeError("备份包缺少 manifest.json")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("formatVersion") != FORMAT_VERSION:
-            raise RuntimeError(f"不支持的备份格式版本: {manifest.get('formatVersion')}")
 
+        db_info = manifest.get("database") or {}
+        staged_db = staging / db_info.get("archivePath", "drive.sqlite3")
+        if not staged_db.is_file():
+            raise RuntimeError("备份包缺少 drive.sqlite3")
         actual_db_sha = sha256_file(staged_db)
-        if actual_db_sha != manifest.get("dbSha256"):
-            raise RuntimeError("数据库 SHA256 校验失败，已中止恢复")
+        if actual_db_sha != db_info.get("sha256"):
+            raise RuntimeError(f"数据库 SHA256 校验失败: expected={db_info.get('sha256')} actual={actual_db_sha}")
 
+        storage_src = staging / "storage"
         for item in manifest.get("files", []):
-            rel = item["relPath"]
-            f_path = (staging / rel).resolve()
-            f_path.relative_to(staging.resolve())
-            if not f_path.is_file():
-                raise RuntimeError(f"备份文件实体缺失: {rel}")
-            if f_path.stat().st_size != int(item["size"]):
-                raise RuntimeError(f"文件大小不匹配: {rel}")
-            if sha256_file(f_path) != item["sha256"]:
-                raise RuntimeError(f"文件 SHA256 校验失败: {rel}")
-
-        target_storage = target / "storage"
-        conn = sqlite3.connect(str(staged_db))
-        conn.row_factory = sqlite3.Row
-        try:
-            integ = [r[0] for r in conn.execute("PRAGMA integrity_check").fetchall()]
-            if integ != ["ok"]:
-                raise RuntimeError(f"恢复数据库完整性校验失败: {integ}")
-            rel_by_id = {item["fileId"]: item["relPath"] for item in manifest.get("files", [])}
-            conn.execute("BEGIN IMMEDIATE")
-            for row in conn.execute("SELECT id, user_id, storage_path FROM files").fetchall():
-                rel = rel_by_id.get(row["id"])
-                if rel:
-                    sub = rel[len("storage/"):] if rel.startswith("storage/") else rel
-                    new_sp = str((target_storage / sub).resolve())
-                else:
-                    new_sp = str((target_storage / row["user_id"] / Path(row["storage_path"]).name).resolve())
-                conn.execute("UPDATE files SET storage_path = ? WHERE id = ?", (new_sp, row["id"]))
-            conn.commit()
-        finally:
-            conn.close()
+            fp = staging / item["archivePath"]
+            if not fp.is_file():
+                raise RuntimeError(f"备份包缺少实体文件: {item['archivePath']}")
+            if fp.stat().st_size != int(item["size"]):
+                raise RuntimeError(f"实体文件大小不匹配: {item['archivePath']}")
+            actual_sha = sha256_file(fp)
+            if actual_sha != item["sha256"]:
+                raise RuntimeError(f"实体文件 SHA256 校验失败: {item['archivePath']}")
 
         if force and target.exists():
-            for child in target.iterdir():
+            for child in list(target.iterdir()):
                 if child.is_dir():
                     shutil.rmtree(child)
                 else:
                     child.unlink()
 
-        target.mkdir(parents=True, exist_ok=True)
-        os.chmod(target, 0o700)
-        dst_db = target / "drive.sqlite3"
-        shutil.move(str(staged_db), str(dst_db))
-        os.chmod(dst_db, 0o600)
+        target_storage = target / "storage"
+        target_uploads = target / "uploads"
+        target_storage.mkdir(parents=True, exist_ok=True)
+        target_uploads.mkdir(parents=True, exist_ok=True)
+        target_db = target / "drive.sqlite3"
+        shutil.copy2(staged_db, target_db)
+        if storage_src.is_dir():
+            for root, _, names in os.walk(storage_src):
+                rel_dir = Path(root).relative_to(storage_src)
+                (target_storage / rel_dir).mkdir(parents=True, exist_ok=True)
+                for n in names:
+                    shutil.copy2(Path(root, n), target_storage / rel_dir / n)
 
-        staged_storage = staging / "storage"
-        if staged_storage.is_dir():
-            shutil.move(str(staged_storage), str(target_storage))
-        else:
-            target_storage.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(target_storage, 0o700)
-        for root, dirs, files in os.walk(target_storage):
-            for d in dirs:
-                os.chmod(Path(root, d), 0o700)
-            for fn in files:
-                os.chmod(Path(root, fn), 0o600)
+        conn = sqlite3.connect(str(target_db))
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute("SELECT id, storage_path FROM files").fetchall()
+            src_storage_prefix = str((Path(manifest.get("sourceDataDir", "")) / "storage").resolve())
+            for r in rows:
+                old_sp = str(Path(r["storage_path"]))
+                if old_sp.startswith(src_storage_prefix + os.sep):
+                    rel = old_sp[len(src_storage_prefix) + 1:]
+                else:
+                    parts = Path(old_sp).parts
+                    if "storage" in parts:
+                        idx = len(parts) - 1 - parts[::-1].index("storage")
+                        rel = str(Path(*parts[idx + 1:]))
+                    else:
+                        rel = str(Path(Path(old_sp).parent.name) / Path(old_sp).name)
+                new_sp = str((target_storage / rel).resolve())
+                if not Path(new_sp).is_file():
+                    raise RuntimeError(f"恢复后实体路径不存在: {r['id']} -> {new_sp}")
+                conn.execute("UPDATE files SET storage_path = ? WHERE id = ?", (new_sp, r["id"]))
+            # Mark any backed-up in-flight upload_sessions cancelled so restored DB has zero dangling .part refs
+            has_up = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_sessions'").fetchone())
+            if has_up:
+                conn.execute("UPDATE upload_sessions SET status = 'cancelled' WHERE status = 'active'")
+            conn.commit()
+            integ = [r[0] for r in conn.execute("PRAGMA integrity_check").fetchall()]
+            if integ != ["ok"]:
+                raise RuntimeError(f"恢复后数据库完整性校验失败: {integ}")
+            uv = conn.execute("PRAGMA user_version").fetchone()[0]
+            restored_counts = {
+                "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+                "sessions": conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+                "folders": conn.execute("SELECT COUNT(*) FROM folders").fetchone()[0],
+                "files": conn.execute("SELECT COUNT(*) FROM files").fetchone()[0],
+            }
+        finally:
+            conn.close()
 
         return {
             "ok": True,
             "targetDir": str(target),
-            "restoredCounts": manifest.get("counts"),
+            "restoredCounts": restored_counts,
             "verifiedFiles": len(manifest.get("files", [])),
-            "schemaUserVersion": manifest.get("schemaUserVersion"),
+            "schemaUserVersion": uv,
         }
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Manual full backup & restore tool for dx-wp.")
+    parser = argparse.ArgumentParser(description="dx-wp 手动低资源业务备份与恢复工具（绝不启用自动定时备份）")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_bak = sub.add_parser("backup", help="Create a point-in-time consistent manual full backup archive")
-    p_bak.add_argument("--data-dir", default=os.environ.get("R2_DRIVE_DATA", "/opt/r2-drive/data"))
-    p_bak.add_argument("--output", required=True, help="Output .tar.gz path")
-    p_bak.add_argument("--lock-timeout", type=float, default=30.0, help="Seconds to wait for exclusive snapshot lock")
+    p_bk = sub.add_parser("backup", help="创建带 SHA256 清单的一致性备份归档（硬链接流式，低资源）")
+    p_bk.add_argument("--data-dir", required=True, help="源数据目录（含 drive.sqlite3 和 storage/）")
+    p_bk.add_argument("--output", required=True, help="输出归档文件路径（.tar.gz 或 .tar）")
+    p_bk.add_argument("--compression", default="fast", choices=["none", "fast", "default"], help="压缩模式：none（极低CPU）/ fast（默认，1级）/ default（6级）")
+    p_bk.add_argument("--lock-timeout", type=float, default=30.0, help="等待写锁超时秒数（默认 30）")
+    p_bk.add_argument("--no-low-priority", action="store_true", help="禁用 nice(10) 低优先级调度")
 
-    p_res = sub.add_parser("restore", help="Restore a backup archive into a target data directory")
-    p_res.add_argument("--backup", required=True, help="Input .tar.gz backup archive")
-    p_res.add_argument("--target-dir", required=True, help="Target data directory (must be empty unless --force)")
-    p_res.add_argument("--force", action="store_true", help="Allow overwriting a non-empty target directory")
+    p_rs = sub.add_parser("restore", help="校验 SHA256 并安全恢复至目标数据目录")
+    p_rs.add_argument("--backup", required=True, help="备份归档路径（自动识别 .tar / .tar.gz）")
+    p_rs.add_argument("--target-dir", required=True, help="恢复目标目录（默认必须为空目录）")
+    p_rs.add_argument("--force", action="store_true", help="允许清空并覆盖非空目标目录（高风险，需确认已停服）")
 
     args = parser.parse_args()
     if args.cmd == "backup":
-        res = create_backup(args.data_dir, args.output, lock_timeout=args.lock_timeout)
+        res = create_backup(
+            args.data_dir,
+            args.output,
+            lock_timeout=args.lock_timeout,
+            compression=args.compression,
+            low_priority=not args.no_low_priority,
+        )
     else:
         res = restore_backup(args.backup, args.target_dir, force=args.force)
     print(json.dumps(res, ensure_ascii=False, indent=2))

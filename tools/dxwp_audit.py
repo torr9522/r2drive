@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Read-only data & storage consistency audit CLI for dx-wp (R2 Drive).
+"""Read-only data, multi-user, and storage consistency audit CLI for dx-wp (R2 Drive).
 
-Opens SQLite strictly in read-only URI mode and performs zero disk writes or deletions.
+Opens SQLite strictly in read-only URI mode and performs zero disk writes or deletions
+unless `--clean-expired-uploads` is explicitly requested by an operator.
 Exit code: 0 = healthy (0 anomalies), 2 = anomalies detected, 1 = usage/runtime error.
 """
 import argparse
@@ -9,6 +10,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -20,6 +22,7 @@ def audit_data_dir(data_dir: str) -> dict:
     base = Path(data_dir).resolve()
     db_path = base / "drive.sqlite3"
     storage_dir = base / "storage"
+    uploads_dir = base / "uploads"
     if not db_path.is_file():
         raise FileNotFoundError(f"数据库不存在: {db_path}")
 
@@ -36,15 +39,17 @@ def audit_data_dir(data_dir: str) -> dict:
             if has_mig else []
         )
 
-        users = {r["id"] for r in conn.execute("SELECT id FROM users").fetchall()}
+        users_rows = [dict(r) for r in conn.execute("SELECT * FROM users").fetchall()]
+        users = {r["id"]: r for r in users_rows}
         folders = [dict(r) for r in conn.execute("SELECT * FROM folders").fetchall()]
         files = [dict(r) for r in conn.execute("SELECT * FROM files").fetchall()]
+        has_uploads_tbl = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_sessions'").fetchone())
+        upload_sessions = [dict(r) for r in conn.execute("SELECT * FROM upload_sessions").fetchall()] if has_uploads_tbl else []
     finally:
         conn.close()
 
     folder_by_id = {f["id"]: f for f in folders}
 
-    # Walk storage/ read-only
     disk_files = {}
     stray_temp_files = []
     if storage_dir.is_dir():
@@ -62,8 +67,16 @@ def audit_data_dir(data_dir: str) -> dict:
     missing_parents = []
     category_mismatches = []
     share_state_anomalies = []
+    user_anomalies = []
+    upload_anomalies = []
     file_sort_groups = defaultdict(list)
     folder_sort_groups = defaultdict(list)
+
+    for u in users_rows:
+        if u.get("role") not in ("admin", "user"):
+            user_anomalies.append({"userId": u["id"], "reason": f"invalid_role:{u.get('role')}"})
+        if u.get("role") == "user" and not u.get("api_key_hash"):
+            user_anomalies.append({"userId": u["id"], "reason": "user_missing_api_key_hash"})
 
     for f in files:
         sp = str(Path(f["storage_path"]).resolve())
@@ -108,14 +121,7 @@ def audit_data_dir(data_dir: str) -> dict:
         if cat == "image_host" and is_pub != 1:
             share_state_anomalies.append({"type": "file", "id": f["id"], "reason": "image_host_not_public"})
 
-    duplicate_storage_paths = [
-        {"storagePath": p, "count": c} for p, c in path_counts.items() if c > 1
-    ]
-    orphan_disk_files = sorted(p for p in disk_files if p not in referenced_paths)
-
-    # Folder checks: parents, cycles, categories, sort_order, share state
     folder_cycles = []
-    seen_cycle_sets = set()
     for d in folders:
         cat = d.get("folder_category")
         if cat not in ("drive", "image_host"):
@@ -135,41 +141,64 @@ def audit_data_dir(data_dir: str) -> dict:
                     "parentCategory": parent.get("folder_category"),
                 })
 
-        # Cycle check
-        visited = []
-        cur = d["id"]
+        seen = {d["id"]}
+        cur = pid
         while cur and cur != "root":
-            if cur in visited:
-                cycle = visited[visited.index(cur):]
-                key = frozenset(cycle)
-                if key not in seen_cycle_sets:
-                    seen_cycle_sets.add(key)
-                    folder_cycles.append(cycle)
+            if cur in seen:
+                folder_cycles.append({"folderId": d["id"], "cycleAt": cur})
                 break
-            visited.append(cur)
-            node = folder_by_id.get(cur)
-            if not node:
-                break
-            cur = node["parent_id"]
+            seen.add(cur)
+            p = folder_by_id.get(cur)
+            cur = p["parent_id"] if p else None
 
         folder_sort_groups[(d["user_id"], cat, pid)].append((d["id"], d.get("sort_order")))
         tok = d.get("share_token")
-        if tok is not None and (not isinstance(tok, str) or not tok.strip() or tok != tok.strip()):
-            share_state_anomalies.append({"type": "folder", "id": d["id"], "reason": "dirty_folder_token"})
+        if tok is not None and tok.strip() != tok:
+            share_state_anomalies.append({"type": "folder", "id": d["id"], "reason": "dirty_token"})
+        if "is_public" in d:
+            dpub = int(d.get("is_public") or 0)
+            if dpub == 1 and not tok:
+                share_state_anomalies.append({"type": "folder", "id": d["id"], "reason": "public_folder_missing_token"})
+            if dpub == 0 and tok:
+                share_state_anomalies.append({"type": "folder", "id": d["id"], "reason": "private_folder_has_token"})
+
+    orphan_disk_files = [p for p in sorted(disk_files) if p not in referenced_paths]
+    duplicate_storage_paths = [
+        {"storagePath": sp, "count": cnt}
+        for sp, cnt in path_counts.items()
+        if cnt > 1
+    ]
 
     sort_order_anomalies = []
-    for kind, groups in (("folder", folder_sort_groups), ("file", file_sort_groups)):
-        for scope, entries in groups.items():
-            orders = []
-            for item_id, order in entries:
-                if order is None or not isinstance(order, int) or order < 0:
-                    sort_order_anomalies.append({"type": kind, "id": item_id, "reason": f"invalid_sort_order:{order}"})
-                else:
-                    orders.append(order)
-            if len(orders) != len(set(orders)):
-                sort_order_anomalies.append({"type": kind, "scope": list(scope), "reason": "duplicate_sort_order"})
+    for label, groups in (("folder", folder_sort_groups), ("file", file_sort_groups)):
+        for (uid, cat, pid), items in groups.items():
+            orders = [o for _, o in items]
+            if any(o is None or int(o) < 0 for o in orders):
+                sort_order_anomalies.append({"type": label, "parentId": pid, "reason": "negative_or_null"})
+            elif len(set(orders)) != len(orders):
+                sort_order_anomalies.append({"type": label, "parentId": pid, "reason": "duplicate_sort_order"})
 
-    issue_buckets = {
+    # Check uploads/ temp directory against active upload_sessions (separate from storage/!)
+    ts_now = int(time.time())
+    active_part_paths = set()
+    active_uploads = 0
+    for up in upload_sessions:
+        if up.get("status") == "active":
+            active_uploads += 1
+            tp = str(Path(up["temp_path"]).resolve())
+            active_part_paths.add(tp)
+            if int(up.get("expires_at") or 0) <= ts_now:
+                upload_anomalies.append({"uploadId": up["id"], "reason": "expired_active_session"})
+            elif not Path(tp).is_file():
+                upload_anomalies.append({"uploadId": up["id"], "reason": "missing_part_file"})
+    if uploads_dir.is_dir():
+        for entry in uploads_dir.iterdir():
+            if entry.is_file():
+                full = str(entry.resolve())
+                if full not in active_part_paths:
+                    upload_anomalies.append({"path": full, "reason": "orphan_upload_part_file"})
+
+    issues = {
         "sqlite_integrity": [] if integrity_ok else integrity_rows,
         "missing_disk_files": missing_disk_files,
         "orphan_disk_files": orphan_disk_files,
@@ -181,8 +210,10 @@ def audit_data_dir(data_dir: str) -> dict:
         "sort_order_anomalies": sort_order_anomalies,
         "share_state_anomalies": share_state_anomalies,
         "stray_temp_files": stray_temp_files,
+        "user_anomalies": user_anomalies,
+        "upload_anomalies": upload_anomalies,
     }
-    total_issues = sum(len(v) for v in issue_buckets.values())
+    total_issues = sum(len(v) for v in issues.values())
     return {
         "readOnly": True,
         "dataDir": str(base),
@@ -191,33 +222,49 @@ def audit_data_dir(data_dir: str) -> dict:
         "sqliteIntegrityOk": integrity_ok,
         "counts": {
             "users": len(users),
+            "admins": sum(1 for u in users_rows if u.get("role") == "admin"),
+            "ordinaryUsers": sum(1 for u in users_rows if u.get("role") == "user"),
             "folders": len(folders),
             "dbFiles": len(files),
             "diskFiles": len(disk_files),
+            "activeUploads": active_uploads,
         },
         "totalIssues": total_issues,
-        "issues": issue_buckets,
+        "issues": issues,
     }
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Read-only integrity and orphan file auditor for dx-wp.")
-    parser.add_argument("--data-dir", default=os.environ.get("R2_DRIVE_DATA", "/opt/r2-drive/data"))
-    parser.add_argument("--json", action="store_true", dest="as_json", help="Print full JSON report")
+    parser = argparse.ArgumentParser(description="dx-wp 只读数据与存储巡检工具（默认零写入）")
+    parser.add_argument("--data-dir", required=True, help="dx-wp 数据目录（含 drive.sqlite3 与 storage/）")
+    parser.add_argument("--json", action="store_true", help="输出 JSON 报告")
+    parser.add_argument("--clean-expired-uploads", action="store_true", help="显式清理过期上传任务与孤立 .part 临时文件（非只读）")
     args = parser.parse_args()
 
-    report = audit_data_dir(args.data_dir)
-    if args.as_json:
+    if args.clean_expired_uploads:
+        os.environ["R2_DRIVE_DATA"] = str(Path(args.data_dir).resolve())
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from dxwp.storage import sweep_expired_uploads
+        cleaned = sweep_expired_uploads(clean_orphans=True)
+        print(json.dumps({"cleaned": cleaned}, ensure_ascii=False))
+
+    try:
+        report = audit_data_dir(args.data_dir)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         c = report["counts"]
-        print(f"dx-wp Read-Only Audit ({report['dataDir']})")
-        print(f"  SQLite integrity : {'OK' if report['sqliteIntegrityOk'] else 'FAIL'} (user_version={report['schemaUserVersion']}, migrations={report['schemaMigrations']})")
-        print(f"  Counts           : users={c['users']}, folders={c['folders']}, db_files={c['dbFiles']}, disk_files={c['diskFiles']}")
-        print(f"  Total anomalies  : {report['totalIssues']}")
-        for key, items in report["issues"].items():
-            if items:
-                print(f"  [!] {key}: {len(items)}")
+        print(f"dx-wp Audit ({report['dataDir']})")
+        print(f"  SQLite integrity: {'OK' if report['sqliteIntegrityOk'] else 'FAIL'} (user_version={report['schemaUserVersion']}, migrations={report['schemaMigrations']})")
+        print(f"  Counts: users={c['users']} (admins={c['admins']}, ordinary={c['ordinaryUsers']}), folders={c['folders']}, db_files={c['dbFiles']}, disk_files={c['diskFiles']}, active_uploads={c['activeUploads']}")
+        print(f"  Total anomalies: {report['totalIssues']}")
+        for k, v in report["issues"].items():
+            if v:
+                print(f"  - {k}: {len(v)}")
     sys.exit(0 if report["totalIssues"] == 0 else 2)
 
 
