@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
-  title: dx-wp AI & File Relay API
-  version: 2.1.0-rc.2
+  title: dx-wp Private Drive API
+  version: 2.1.0-rc.4
   description: >
-    Versioned Bearer-authenticated REST API for dx-wp (R2 Drive Personal Edition).
-    Designed for automated AI project backup relay, resumable chunked uploads,
-    server-side SHA-256 verification, and quota-protected private storage.
+    Public user-scoped REST API (v1) for dx-wp personal cloud drive.
+    Designed for direct REST / curl usage and optional resumable CLI transfers with
+    Bearer API Key authentication, folder management, server-side SHA-256 verification,
+    and quota-protected private storage. Admin endpoints are intentionally excluded.
 servers:
   - url: https://example.com
 security:
@@ -16,6 +17,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: dxwp_sk_<token>
+      description: Pass raw user API key in Authorization header. Never pass in URL query.
   schemas:
     ErrorResponse:
       type: object
@@ -42,6 +44,17 @@ components:
         downloadBytes: { type: integer }
         createdAt: { type: integer }
         updatedAt: { type: integer }
+    FolderRecord:
+      type: object
+      properties:
+        id: { type: string }
+        parentId: { type: string }
+        name: { type: string }
+        path: { type: string }
+        isPublic: { type: boolean }
+        shareUrl: { type: ["string", "null"] }
+        createdAt: { type: integer }
+        updatedAt: { type: integer }
     UploadSession:
       type: object
       properties:
@@ -55,9 +68,37 @@ components:
         committedFileId: { type: ["string", "null"] }
         expiresAt: { type: integer }
 paths:
+  /api/v1/:
+    get:
+      summary: Public AI and REST operation guide (Markdown by default; ?format=json for discovery manifest)
+      security: []
+      parameters:
+        - name: format
+          in: query
+          schema: { type: string, enum: [md, json] }
+      responses:
+        "200": { description: UTF-8 Markdown documentation or JSON discovery manifest }
+  /api/v1/openapi.yaml:
+    get:
+      summary: Public OpenAPI 3.1 YAML specification (user-scoped routes only)
+      security: []
+      responses:
+        "200": { description: OpenAPI 3.1 YAML }
+  /api/v1/openapi.json:
+    get:
+      summary: Public OpenAPI 3.1 JSON specification (user-scoped routes only)
+      security: []
+      responses:
+        "200": { description: OpenAPI 3.1 JSON }
+  /api/v1/llms.txt:
+    get:
+      summary: Concise llms.txt index pointing to /api/v1/ documentation and OpenAPI specs
+      security: []
+      responses:
+        "200": { description: Plain text llms.txt index }
   /api/v1/me:
     get:
-      summary: Get current authenticated user identity and quota summary
+      summary: Get current authenticated user identity and storage summary
       responses:
         "200": { description: Authenticated user profile }
         "401": { description: Invalid or missing API key }
@@ -69,7 +110,7 @@ paths:
         "200": { description: Storage capacity summary }
   /api/v1/folders:
     get:
-      summary: List drive folders (optionally by parentId or path)
+      summary: List drive folders (all, or filtered by parentId or path)
       parameters:
         - name: parentId
           in: query
@@ -80,7 +121,7 @@ paths:
       responses:
         "200": { description: Folder list }
     post:
-      summary: Create folder or recursively ensure logical path
+      summary: Create folder or recursively ensure logical path (reuses existing when path or ensure=true)
       requestBody:
         required: true
         content:
@@ -88,141 +129,46 @@ paths:
             schema:
               type: object
               properties:
-                path: { type: string, example: "/项目备份/dx-wp/2027-01-01" }
+                path: { type: string, example: "/dxwp/backup" }
                 name: { type: string }
-                parentId: { type: string }
-                ensure: { type: boolean }
+                parentId: { type: string, default: "root" }
+                ensure: { type: boolean, default: true }
       responses:
+        "200": { description: Existing folder reused }
         "201": { description: Created folder }
         "409": { description: Folder name conflict }
-  /api/v1/files:
-    get:
-      summary: List files and subfolders in a directory
+  /api/v1/folders/{folderId}:
+    patch:
+      summary: Rename drive folder
       parameters:
         - name: folderId
-          in: query
+          in: path
+          required: true
           schema: { type: string }
-        - name: path
-          in: query
-          schema: { type: string }
-      responses:
-        "200": { description: Directory listing }
-  /api/v1/upload:
-    post:
-      summary: Single-shot multipart file upload (default private, server SHA-256)
-      parameters:
-        - name: path
-          in: query
-          schema: { type: string }
-        - name: sha256
-          in: query
-          schema: { type: string }
-      responses:
-        "201": { description: Uploaded file record }
-        "409": { description: Name conflict }
-        "413": { description: Quota exceeded or file too large }
-        "507": { description: Server disk safety reserve triggered }
-  /api/v1/uploads:
-    post:
-      summary: Create or idempotently resume a chunked upload session
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [name, totalSize]
+              required: [name]
               properties:
                 name: { type: string }
-                totalSize: { type: integer }
-                chunkSize: { type: integer }
-                folderId: { type: string }
-                path: { type: string }
-                conflictPolicy: { type: string, enum: [rename, fail, skip] }
-                sha256: { type: string }
-                fingerprint: { type: string }
       responses:
-        "201": { description: Created upload session }
-        "200": { description: Resumed existing active session }
-        "413": { description: Quota exceeded }
-        "507": { description: Insufficient disk space }
-  /api/v1/uploads/{id}:
-    head:
-      summary: Query authoritative Upload-Offset and Upload-Length
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-      responses:
-        "200": { description: Offset returned in Upload-Offset header }
-    get:
-      summary: Get upload session JSON status
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-      responses:
-        "200": { description: Upload session status }
-    patch:
-      summary: Stream raw binary chunk at exact Upload-Offset
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-        - { name: Upload-Offset, in: header, required: true, schema: { type: integer } }
-        - { name: Upload-Checksum, in: header, required: false, schema: { type: string, example: "sha256 <hex>" } }
-      responses:
-        "200": { description: Updated offset }
-        "409": { description: Offset mismatch }
-        "460": { description: Chunk checksum mismatch }
+        "200": { description: Renamed folder }
     delete:
-      summary: Cancel upload session and immediately release reserved space
+      summary: Delete empty drive folder
       parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-      responses:
-        "200": { description: Cancelled }
-  /api/v1/uploads/{id}/complete:
-    post:
-      summary: Idempotently verify full-file SHA-256 and atomically commit uploaded file
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-      responses:
-        "201": { description: Committed file record with server-computed sha256 }
-        "200": { description: Already committed (idempotent) }
-        "400": { description: SHA-256 mismatch }
-  /api/v1/files/{id}:
-    get:
-      summary: Get file metadata (pass ?verify=1 to recompute SHA-256 on disk)
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-        - { name: verify, in: query, schema: { type: string } }
-      responses:
-        "200": { description: File metadata }
-    patch:
-      summary: Rename file
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-      responses:
-        "200": { description: Updated file }
-    delete:
-      summary: Delete file and release space
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
+        - name: folderId
+          in: path
+          required: true
+          schema: { type: string }
       responses:
         "200": { description: Deleted }
-  /api/v1/files/{id}/download:
-    get:
-      summary: Download private or public file (supports HTTP Range)
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-      responses:
-        "200": { description: Full binary stream }
-        "206": { description: Partial content }
-  /api/v1/files/{id}/share:
-    post:
-      summary: Toggle public sharing on a file
-      parameters:
-        - { name: id, in: path, required: true, schema: { type: string } }
-      responses:
-        "200": { description: Updated share state }
-
+        "409": { description: Folder not empty }
   /api/v1/folders/{folderId}/share:
     post:
-      summary: Enable or revoke public sharing for a drive folder
+      summary: Enable or revoke folder public share (only when explicitly requested)
       parameters:
         - name: folderId
           in: path
@@ -237,4 +183,208 @@ paths:
               properties:
                 isPublic: { type: boolean, default: true }
       responses:
-        '200': { description: Updated folder metadata with shareUrl }
+        "200": { description: Updated folder metadata with shareUrl }
+  /api/v1/files:
+    get:
+      summary: List subfolders and files in a directory (by folderId or path; default root)
+      parameters:
+        - name: folderId
+          in: query
+          schema: { type: string }
+        - name: path
+          in: query
+          schema: { type: string }
+      responses:
+        "200": { description: Directory listing }
+        "404": { description: Folder not found }
+  /api/v1/upload:
+    post:
+      summary: Single-shot multipart file upload (default private; auto-creates path; computes server SHA-256)
+      parameters:
+        - name: path
+          in: query
+          schema: { type: string }
+        - name: sha256
+          in: query
+          schema: { type: string }
+      responses:
+        "201": { description: Uploaded file record }
+        "400": { description: Invalid SHA-256 or checksum mismatch }
+        "409": { description: Name conflict }
+        "413": { description: Quota exceeded or file too large }
+        "507": { description: Server disk safety reserve triggered }
+  /api/v1/uploads:
+    post:
+      summary: Create or resume a chunked upload session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, totalSize]
+              properties:
+                name: { type: string }
+                path: { type: string }
+                folderId: { type: string }
+                totalSize: { type: integer }
+                chunkSize: { type: integer }
+                conflictPolicy: { type: string, enum: [rename, cancel, fail, skip], default: rename }
+                fingerprint: { type: string }
+      responses:
+        "200": { description: Resumed active upload session }
+        "201": { description: Created new upload session }
+  /api/v1/uploads/{uploadId}:
+    head:
+      summary: Query Upload-Offset and Upload-Length headers
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Current offset headers }
+    get:
+      summary: Get upload session JSON status
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Upload session status }
+    patch:
+      summary: Append binary chunk at Upload-Offset
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: Upload-Offset
+          in: header
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: Chunk accepted }
+        "409": { description: Offset mismatch }
+    delete:
+      summary: Cancel upload session and release reserved quota
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Upload cancelled }
+  /api/v1/uploads/{uploadId}/complete:
+    post:
+      summary: Commit chunked upload into user drive (idempotent)
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expectedSha256: { type: string }
+                conflictPolicy: { type: string, enum: [rename, cancel, fail, skip] }
+      responses:
+        "200": { description: Idempotent replay of committed file }
+        "201": { description: Newly committed file record }
+  /api/v1/files/{fileId}:
+    get:
+      summary: Get file metadata (pass ?verify=1 to recompute SHA-256 on disk)
+      parameters:
+        - name: fileId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: verify
+          in: query
+          schema: { type: integer, enum: [0, 1] }
+      responses:
+        "200": { description: File metadata }
+    patch:
+      summary: Rename drive file
+      parameters:
+        - name: fileId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "200": { description: Updated file record }
+    delete:
+      summary: Delete drive file (only when explicitly requested)
+      parameters:
+        - name: fileId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Deleted }
+  /api/v1/files/{fileId}/download:
+    get:
+      summary: Download file content (supports Range header)
+      parameters:
+        - name: fileId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: File binary stream }
+        "206": { description: Partial binary stream }
+  /api/v1/files/{fileId}/share:
+    post:
+      summary: Enable or revoke file public share (only when explicitly requested)
+      parameters:
+        - name: fileId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                isPublic: { type: boolean, default: true }
+      responses:
+        "200": { description: Updated file record with share links }
+  /api/v1/items/move:
+    post:
+      summary: Move files or folders to target folderId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, folderId]
+              properties:
+                category: { type: string, default: drive }
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [type, id]
+                    properties:
+                      type: { type: string, enum: [file, folder] }
+                      id: { type: string }
+                folderId: { type: string }
+                conflictPolicy: { type: string, enum: [rename, cancel, skip], default: rename }
+      responses:
+        "200": { description: Move operation summary }

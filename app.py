@@ -661,7 +661,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": "服务器错误"}, 500)
 
     def api(self, path, parsed):
-        if path.startswith("/api/v1/"):
+        if path == "/api/v1" or path.startswith("/api/v1/"):
             return handle_api_v1(self, path, parsed, file_dto)
         if self.command == "GET" and path == "/api/status":
             with db() as conn:
@@ -1850,7 +1850,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             record_download(row["id"], sent, completed and not byte_range)
 
-    def parse_upload(self):
+    def parse_upload(self, return_fields=False):
         content_type = self.headers.get("Content-Type", "")
         try:
             content_length = int(self.headers.get("Content-Length", "0"))
@@ -1892,10 +1892,12 @@ class Handler(BaseHTTPRequestHandler):
                 item.close()
             raise HttpError(400, "必须上传一个文件")
         conflict_policy = (fields.get("conflictPolicy") or "auto_rename").strip().lower()
-        if conflict_policy not in ("cancel", "skip", "rename", "auto_rename"):
+        if conflict_policy not in ("cancel", "fail", "skip", "rename", "auto_rename"):
             for item in upload_files:
                 item.close()
             raise HttpError(400, "冲突处理策略无效")
+        if return_fields:
+            return fields.get("folderId") or "root", conflict_policy, upload_files[0], fields
         return fields.get("folderId") or "root", conflict_policy, upload_files[0]
 
     def read_json(self):
@@ -2041,11 +2043,22 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
-    def send_bytes(self, data, content_type, cache_control="no-store"):
-        self.send_response(200)
+    def send_bytes(self, data, content_type, cache_control="no-store", headers=None):
+        status = 200
+        if isinstance(cache_control, int):
+            status = cache_control
+            cache_control = "no-store"
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", cache_control)
+        extra_keys = set()
+        if headers:
+            items = headers.items() if isinstance(headers, dict) else headers
+            for k, v in items:
+                extra_keys.add(k.lower())
+                self.send_header(k, v)
+        if "cache-control" not in extra_keys:
+            self.send_header("Cache-Control", cache_control)
         self.send_security_headers("asset")
         self.end_headers()
         if self.command != "HEAD":

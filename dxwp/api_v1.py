@@ -5,6 +5,7 @@ import secrets
 import urllib.parse
 import uuid
 
+from dxwp.api_docs import handle_public_api_v1_doc
 from dxwp.auth import authenticate_api_key, user_status, user_storage_summary
 from dxwp.config import MAX_NAME, STORAGE_DIR
 from dxwp.db import compact_sort_orders, db, next_sort_order, write_guard
@@ -77,6 +78,9 @@ def _folder_v1_dto(conn, row, origin):
 
 
 def handle_api_v1(handler, path, parsed, file_dto_fn):
+    # Strictly whitelisted anonymous read-only docs (GET/HEAD only)
+    if handle_public_api_v1_doc(handler, path, parsed):
+        return
     raw_key = _extract_bearer(handler)
     with db() as conn:
         user = authenticate_api_key(conn, raw_key, handler.client_ip())
@@ -198,9 +202,9 @@ def handle_api_v1(handler, path, parsed, file_dto_fn):
 
     # POST /api/v1/upload (single-shot streaming multipart upload, default private, server SHA256)
     if handler.command == "POST" and path == "/api/v1/upload":
-        folder_id, conflict_policy, item = handler.parse_upload()
-        raw_path = (qs.get("path", [""])[0] or "").strip()
-        expected_sha = (qs.get("sha256", [""])[0] or handler.headers.get("X-File-SHA256") or "").strip().lower() or None
+        folder_id, conflict_policy, item, form_fields = handler.parse_upload(return_fields=True)
+        raw_path = (qs.get("path", [""])[0] or form_fields.get("path") or "").strip()
+        expected_sha = (qs.get("sha256", [""])[0] or form_fields.get("sha256") or handler.headers.get("X-File-SHA256") or "").strip().lower() or None
         if expected_sha and (len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha)):
             item.close()
             raise HttpError(400, "sha256 格式无效", code="INVALID_SHA256")
