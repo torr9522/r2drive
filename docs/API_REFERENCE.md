@@ -130,3 +130,8 @@
 - 认证方式：`Authorization: Bearer <DXWP_API_KEY>`（无 Cookie、无 CSRF 依赖）。
 - 端点：`GET /api/v1/whoami`、`GET /api/v1/status`、`GET/POST /api/v1/folders`、`POST /api/v1/folders/ensure-path`、`GET /api/v1/files`、`POST /api/v1/files/upload`、`GET/DELETE /api/v1/files/<id>`、`GET /api/v1/files/<id>/download`、`POST /api/v1/uploads`、`GET/HEAD/PATCH/DELETE /api/v1/uploads/<id>`、`POST /api/v1/uploads/<id>/complete`。
 - 官方 CLI 静态分发：`GET /assets/dxwp.py`（零第三方依赖，Python 3.9+）。
+
+### v2.1.0-rc.2 新增与补齐说明
+
+- 新增 `POST /api/v1/folders/{folderId}/share`（文件夹公开/私密切换，与文件分享一致）。
+- 官方 CLI `client/dxwp.py`（`2.1.0-rc.2`）新增持久 HTTP/1.1 Keep-Alive、`--skip-existing` 幂等跳过以及 `rename` / `mv` / `share` / `cancel` 子命令，完整覆盖文件生命周期管理。

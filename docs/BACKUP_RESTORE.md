@@ -52,3 +52,12 @@ R2_DRIVE_DATA=/tmp/dxwp-restored-data R2_DRIVE_HOST=127.0.0.1 R2_DRIVE_PORT=1809
 - **压缩等级可控**：支持 `--compression none|fast|default`（大体积/不可压缩媒体与归档推荐使用 `--compression none` 或 `fast`）。
 - **路径与并发安全**：自动拒绝把备份输出路径放在 `--data-dir` 内部（防递归打包），并通过独立 `.dxwp-backup.lock` 防止同时启动两个手动备份任务。
 - **严格手动触发**：仍不启用任何 cron、systemd timer 或后台自动备份任务。
+
+## v2.1.0-rc.2 18 场景可靠性验收与压缩模式选型
+
+- `tools/dxwp_backup.py` 已在隔离环境中通过全部 **18 项场景（A–R）**：静态备份恢复、并发上传/删除/重命名/移动/分享切换/下载统计/用户变更、在途 `.part` 排除、并发双备份互斥锁、`SIGTERM` 信号中断零残留清理、临时快照与输出目录空间不足保护、跨文件系统 `copy-stream` 回退、只读目录拦截、覆盖旧备份失败时保留原有效归档、多用户恢复与旧会话不复活、损坏/截断归档拒绝恢复且不破坏原目录。
+- **256.12 MiB 混合数据集（128 MiB 随机不可压缩 + 128 MiB 可压缩日志）三模式实测**：
+  - `--compression none`：归档 `256.13 MiB`，耗时 `1.54 s`，持锁 `5.5 ms`，峰值 RSS `19.23 MiB`，Swap 增量 `0 MiB`，适合纯媒体/已压缩归档。
+  - `--compression fast`（默认，gzip level 1）：归档 `128.98 MiB`（省盘 50%），耗时 `5.75 s`，持锁 `17.5 ms`，峰值 RSS `19.60 MiB`，Swap 增量 `0 MiB`，推荐作为 1 vCPU / 1 GB RAM / 15 GB 磁盘 VPS 的默认手动模式。
+  - `--compression default`（gzip level 6）：归档 `128.48 MiB`（仅比 `fast` 小 0.5 MiB），耗时 `6.34 s`，峰值 RSS `19.65 MiB`。
+- **回滚注意**：从历史备份恢复会将密钥哈希与分享状态回退至备份时间点，同时恢复流程会强制清空 `sessions` 表（需重新登录）；若备份后曾轮换密钥或撤销分享，恢复后请按需再次轮换或确认分享状态。

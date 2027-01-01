@@ -139,3 +139,12 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
   - 完成 1 GiB 不可压缩文件低内存压测（峰值 RSS `38.25 MB`、Swap `0 MB`、磁盘放大 `1.001×`、1 GiB 备份持锁 `9.2 ms`）。
   - 通过可见 Windows Google Chrome 实机操作与人工截图复审，自主发现并修复了 6 处真实界面/交互缺陷（浏览器上传队列调用名、跨用户横幅盾牌 SVG 尺寸、用户管理表格图标与列宽、移动端日期截断与快捷新建按钮、侧边栏空间同步、网盘/图床切换保留当前目录与任务条嵌套 `<span>`）。
   - 完成真实跨服务器 AI 源码包中转（三端 SHA-256 一致 + Windows 解压验证）、20/20 单元回归、5/5 既有 Playwright 回归（含 Firefox/WebKit）与测试机只读巡检 `0` 异常。
+
+## 第六轮：v2.1.0-rc.2 专项加固、真实公网 1 GiB 传输与全量历史回归归档（2027-01-01）
+
+- **基线保护**：完整保留 `freeze/dx-wp-v2.0.0-before-multiuser` 与 `freeze/dx-wp-v2.1.0-local-accepted`（`75a0bef2`），新建研发分支 `codex/dx-wp-v2.1.0-rc2-hardening`。
+- **四大专项闭环**：
+  1. **密钥与分享生命周期解耦（`793ef6a`）**：修复禁用清空 Token 问题，完成重置密钥/禁用/启用/到期/延期/取消分享/重新分享/删除用户 8 态全矩阵在真实 Chrome + 无痕上下文验收；优化 `/assets/*` 与公开下载缓存头。
+  2. **API/CLI 完备化与公网 Keep-Alive 优化（`d1208a1`）**：`client/dxwp.py` 升级为持久 HTTP/1.1 Keep-Alive（1 GiB 128 分片仅 1 条 TLS 连接），补齐 `--skip-existing`、`rename`/`mv`/`share`/`cancel` 与 `/api/v1/folders/{id}/share`。
+  3. **备份可靠性加固与 18 场景验收（`67d0f62`、`41e4e47`）**：恢复清空 `sessions`、增加 `SIGTERM` 清理、root 锁属主镜像与只读目录拦截；通过 A–R 全部 18 场景与 3 种压缩模式资源对比。
+  4. **历史回归全部入库与实机验收（`ee9e753`）**：归档现代化改造后的 `tests/round2_acceptance.mjs` 与 `tests/human_click_audit.mjs`，跑通 23/23 Python 回归、7/7 Playwright 回归（含 Firefox/WebKit）、真实公网 1 GiB 三端传输（三端 SHA-256 一致）、真实公网 30%/70%/服务重启/Chrome 断点续传，以及 `systemd-run` 1 vCPU / `MemoryHigh=384M` / `MemoryMax=512M` cgroup/PSI 复核。

@@ -32,3 +32,5 @@
 - [ADR-0021：单文件偏移量断点续传、配额与低资源备份优化](decisions/ADR-0021-resumable-chunked-upload-and-low-resource.md)
 - [ADR-0022：版本化 `/api/v1/*` Bearer REST API 与零依赖官方 CLI `client/dxwp.py`](decisions/ADR-0022-versioned-api-v1-and-dxwp-cli.md)
 - 成熟产品与协议调研记录：[docs/RESEARCH_V2_1.md](RESEARCH_V2_1.md)
+
+- [ADR-0023：登录密钥与分享生命周期解耦、公网大文件传输优化及备份加固](decisions/ADR-0023-key-share-lifecycle-and-public-transfer-hardening.md)

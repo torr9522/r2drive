@@ -75,3 +75,12 @@ docs/decisions/ADR-0021-resumable-chunked-upload-and-low-resource.md
 docs/decisions/ADR-0022-versioned-api-v1-and-dxwp-cli.md
 tests/test_v21_multiuser_ai.py v2.1 多用户隔离、默认私密、断点续传、配额、磁盘预留与 CLI 回归
 ```
+
+### v2.1.0-rc.2 新增归档测试与决策文档
+
+```text
+docs/decisions/ADR-0023-key-share-lifecycle-and-public-transfer-hardening.md
+tests/test_v21_rc2_hardening.py   完整密钥/分享矩阵、18 场景 A-R 备份与 API/CLI 完备性回归
+tests/round2_acceptance.mjs       第二轮图标重构与分享页专项回归（已去硬编码归档）
+tests/human_click_audit.mjs       第一轮 S1-S10 真人点击全链路回归（已去硬编码归档）
+```

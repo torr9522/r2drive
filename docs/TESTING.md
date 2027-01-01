@@ -118,3 +118,25 @@ node tests/dx_wp_design_acceptance.mjs
 | 并发 1 GiB 下载吞吐 | — | `642.7 MB/s` |
 | 磁盘占用放大倍数 / 残留 `.part` 文件 | — | `1.001×` / `0` |
 | 1 GiB 手动硬链接备份（`--compression none`）持锁 / 总耗时 | — | `9.2 ms` / `5.4 s` |
+
+## v2.1.0-rc.2 真实公网 1 GiB 传输、cgroup 压测与全量回归矩阵
+
+### 1. 真实公网传输 vs 本地回环明确区分（单位统一 `MiB/s` 与 `Mbps`）
+
+| 传输路径与场景 | 数据量 | 耗时 | 平均速度 (`MiB/s`) | 平均带宽 (`Mbps`) | 说明 |
+|---|---:|---:|---:|---:|---|
+| 开发机 -> 独立测试机（真实公网 HTTPS，CLI 8 MiB × 128） | `1,073,741,824 B` (1 GiB) | `106.14 s` | `9.65 MiB/s` | `80.93 Mbps` | `131` 请求仅 `1` 条 Keep-Alive TLS 连接，`0` 重试，三端 SHA-256 一致 |
+| 独立测试机 -> Windows 真实 Chrome 下载（真实公网 HTTPS） | `1,073,741,824 B` (1 GiB) | `639.32 s` | `1.60 MiB/s` | `13.44 Mbps` | 无 `.crdownload` 残留，无 60s 空闲超时中断，独立 `Get-FileHash` 一致 |
+| Windows 真实 Chrome -> 独立测试机（真实公网 HTTPS，4 × 4 MiB） | `16,777,216 B` (16 MiB) | `28.08 s` | `0.57 MiB/s` | `4.78 Mbps` | SHA-256 一致，切目录不漂移目标目录 |
+| 本机回环隔离环境（`systemd-run` 1 vCPU / `MemoryHigh=384M` / `MemoryMax=512M`） | `1,073,741,824 B` (1 GiB) | 上传 `5.83 s` / 下载 `4.17 s` | 上传 `175.55` / 下载 `245.76 MiB/s` | — | 仅反映程序处理能力，不代表公网带宽；Python RSS 峰值 `38.14 MiB`，cgroup 含页缓存峰值 `384.22 MiB`，`Swap=0`，`OOM=0`，1 GiB 备份持锁 `7.1 ms` |
+
+### 2. 真实公网 1 GiB 断点续传实测
+- **30% 客户端进程终止 + `dxwp resume`**：中断于 `335,544,320 B`（`192` `.part` 实盘精确相等），新进程续传补发 `738,197,504 B`，重复传输 `0 B`，最终实盘 SHA-256 一致。
+- **70% 受控断网自动重试**：在约 `754,974,720 B` 断连，`retries=1`，`HEAD` 同步后仅重发在途单分片 `8,126,464 B`（节省已确认 `712 MiB`），最终实盘 SHA-256 一致。
+- **测试机 `r2-drive` 重启恢复**：在 `167,772,160 B` 重启服务（Caddy PID 不变），新进程续传补发 `905,969,664 B`，重复传输 `0 B`，最终实盘 SHA-256 一致。
+- **Windows Chrome 1 GiB 浏览器断点恢复**：JS 堆内存仅 `5.62 MiB`，暂停于 `4 MiB` -> 继续至 `8 MiB` -> 刷新页面出现恢复横幅 -> 重选原 1 GiB 文件续传至 `12 MiB` -> 取消后服务端 `.part` 与预留配额均归零。
+
+### 3. 全量回归矩阵
+- **Python 单元与集成回归**：**23/23 PASS**（`test_app.py` 16 + `test_v21_multiuser_ai.py` 4 + `test_v21_rc2_hardening.py` 3）。
+- **已入库 Playwright 回归（独立测试机实测）**：**7/7 PASS**（`browser_acceptance.mjs`、`file_management_acceptance.mjs`、`ui_regression_acceptance.mjs`、`dx_wp_design_acceptance.mjs` 含 Firefox/WebKit、`round4_hardening_acceptance.mjs`、`round2_acceptance.mjs`、`human_click_audit.mjs` S1–S10，全部 `pageErrors=0`）。注：`round3_dxwp_acceptance.mjs` 已完全合并入 `dx_wp_design_acceptance.mjs`。
+- **物理手机真机**：`NOT_TESTED_NO_DEVICE`。

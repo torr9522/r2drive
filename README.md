@@ -67,3 +67,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/instal
 - **零依赖官方 CLI**：[client/dxwp.py](client/dxwp.py)（同时托管于 `/assets/dxwp.py`）仅使用 Python 3.9+ 标准库，支持 `whoami` / `status` / `ls` / `mkdir` / `upload` / `resume` / `download` / `verify` / `rm`、`--json` 输出与自动分片断点续传。
 - **默认私密与历史兼容**：新建网盘文件与文件夹默认私密（仅显式分享后生成公开链接），图床保持默认公开；`v2.0.0` 升级前已存在的公开文件与目录保持原链接可用，同时旧公开目录内的私密文件不会泄露给匿名访客。
 - **单文件断点续传与低资源保护**：遵循 `tus 1.0` 偏移量语义的 `/api/drive/uploads*` 与 `/api/v1/uploads*` 分片上传（1× 磁盘占用、流式 SHA-256、原子落盘）、用户空间配额 + 全局磁盘安全预留（`max(512 MiB, 5%)`）、有界线程 HTTP 服务（`BoundedThreadingHTTPServer`），以及同文件系统硬链接流式低内存手动备份（1 GiB 备份持锁约 `9.2 ms`，仍严格手动，不启用任何定时任务）。
+
+### v2.1.0-rc.2 专项加固说明
+
+- 在 `v2.1.0-rc.1` 基础上，完成登录密钥与公开分享生命周期解耦（见 [ADR-0023](docs/decisions/ADR-0023-key-share-lifecycle-and-public-transfer-hardening.md)）、`client/dxwp.py` HTTP/1.1 Keep-Alive 与 `--skip-existing`/`rename`/`mv`/`share`/`cancel` 补齐、备份恢复会话清理与 `SIGTERM` 防泄漏加固、真实公网 1 GiB 三端传输与断点续传验收，以及 23/23 单元回归 + 7/7 Playwright 回归全部入库通过。

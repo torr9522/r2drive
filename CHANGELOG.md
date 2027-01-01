@@ -2,6 +2,24 @@
 
 本项目采用 `v主版本.次版本.补丁版本` 版本进位规则：次版本达到 `9` 后，下一次功能升级直接进位主版本并归零次版本（例如 `v1.9.1 -> v2.0.0`），同时保持对历史数据库、文件实体、账号与分享链接的向后兼容。
 
+## [v2.1.0-rc.2 (Unreleased Local Candidate)] - 2027-01-01
+
+> 在 `v2.1.0-rc.1` 基础上完成四项专项加固与真实公网 1 GiB 端到端验收，已创建本地冻结基线 `freeze/dx-wp-v2.1.0-rc2-accepted`；暂未推送远程仓库或发布正式 Release。
+
+### 密钥与分享生命周期解耦（ADR-0023）
+- 修复禁用用户时误清空 `files/folders` 的 `is_public` 与 `share_token` 问题：禁用与到期改为实时动态暂停对外访问，重新启用或延长有效期后原有效分享自动恢复；禁用期间管理员显式撤销的分享保持永久撤销；已吊销会话永不复活。
+- 明确重置普通用户登录密钥仅吊销旧密钥与旧登录会话，不影响原有文件、目录、分享 Token、统计、限额与图床地址。
+- 将 `/assets/v21_ui.*` 与 `/assets/dxwp.py` 调整为 `Cache-Control: no-cache`，网盘公开下载调整为 `no-store`，避免版本升级或分享撤销命中旧缓存。
+
+### 公网大文件传输与 API/CLI 完备化
+- `client/dxwp.py`（`2.1.0-rc.2`）升级为持久 HTTP/1.1 Keep-Alive 连接复用（1 GiB 128 分片实测仅建立 `1` 条 TLS 连接）、`256 KiB` 流式缓冲、默认 `8 MiB` 分片、新增 `--skip-existing` 幂等跳过与 `rename` / `mv` / `share` / `cancel` 子命令。
+- 新增 `POST /api/v1/folders/{id}/share` 并同步更新 `docs/openapi.yaml`。
+- 完成真实公网 1 GiB（`1,073,741,824 B`）三端传输（开发机公网 HTTPS 上传 `9.65 MiB/s` / `80.93 Mbps` -> 独立测试机落盘 -> Windows 真实 Chrome 下载 `1.60 MiB/s` / `13.44 Mbps` -> 三端独立 SHA-256 100% 一致）以及 30% 客户端中断、70% 受控断网自动重试、测试机 `r2-drive` 重启恢复、Chrome 1 GiB 暂停/继续/刷新重选/取消释放空间专项验收。
+
+### 备份可靠性与全量历史回归归档
+- 加固 `tools/dxwp_backup.py`：恢复时强制清空旧 `sessions` 表防止旧会话复活、新增 `SIGTERM` 清理钩子、root 首建 `.dxwp-write.lock` 属主镜像、只读目录权限位拦截与临时快照空间检查；通过全部 18 项 A–R 异常与并发恢复场景及 3 种压缩模式资源基准。
+- 将历史遗漏的 `tests/round2_acceptance.mjs` 与 `tests/human_click_audit.mjs` 去硬编码、加生产护栏并归档入 Git，补齐 `tests/test_v21_rc2_hardening.py`；全量 23/23 Python 单元/集成测试与 7/7 Playwright 回归（含 Firefox/WebKit）全部通过。
+
 ## [v2.1.0-rc.1 (Unreleased Local Candidate)] - 2027-01-01
 
 > 本地开发与独立测试机验收完成，已创建本地冻结基线 `freeze/dx-wp-v2.1.0-local-accepted`；暂未推送远程仓库或发布正式 Release。
