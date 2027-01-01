@@ -17,7 +17,7 @@ def env_float(name, default, minimum=0.0, maximum=1.0):
         return default
 
 
-APP_VERSION = "v2.1.0-rc.1"
+APP_VERSION = "v2.1.0-rc.2"
 SOURCE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_DIR = os.environ.get("R2_DRIVE_DATA", "/opt/r2-drive/data")
 DB_PATH = os.path.join(BASE_DIR, "drive.sqlite3")
@@ -40,8 +40,8 @@ SESSION_SECONDS = 30 * 86400
 MAX_NAME = 180
 MAX_UPLOAD_BYTES = env_int("R2_DRIVE_MAX_UPLOAD_BYTES", 10 * 1024**3, 1024)
 MAX_JSON_BYTES = 1024 * 1024
-DOWNLOAD_CHUNK_SIZE = env_int("R2_DRIVE_IO_CHUNK_BYTES", 64 * 1024, 8 * 1024)
-DEFAULT_RESUMABLE_CHUNK_SIZE = env_int("R2_DRIVE_RESUMABLE_CHUNK_BYTES", 4 * 1024 * 1024, 256 * 1024)
+DOWNLOAD_CHUNK_SIZE = env_int("R2_DRIVE_IO_CHUNK_BYTES", 256 * 1024, 8 * 1024)
+DEFAULT_RESUMABLE_CHUNK_SIZE = env_int("R2_DRIVE_RESUMABLE_CHUNK_BYTES", 8 * 1024 * 1024, 256 * 1024)
 MAX_RESUMABLE_CHUNK_SIZE = env_int("R2_DRIVE_MAX_CHUNK_BYTES", 16 * 1024 * 1024, 1024 * 1024)
 UPLOAD_SESSION_TTL_SECONDS = env_int("R2_DRIVE_UPLOAD_TTL_SEC", 24 * 3600, 60)
 

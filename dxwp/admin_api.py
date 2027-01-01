@@ -251,16 +251,10 @@ def handle_admin_api(handler, auth_user, path, parsed):
                 for up in conn.execute("SELECT temp_path FROM upload_sessions WHERE user_id = ? AND status = 'active'", (uid,)).fetchall():
                     part_paths.append(up["temp_path"])
                 conn.execute("UPDATE upload_sessions SET status = 'cancelled', updated_at = ? WHERE user_id = ? AND status = 'active'", (now(), uid))
-            if becoming_disabled:
-                # Revoke drive public shares so re-enabling later never unexpectedly resurrects old public shares
-                conn.execute(
-                    "UPDATE files SET is_public = 0, share_token = NULL, updated_at = ? WHERE user_id = ? AND file_category = 'drive' AND (is_public = 1 OR share_token IS NOT NULL)",
-                    (now(), uid),
-                )
-                conn.execute(
-                    "UPDATE folders SET is_public = 0, share_token = NULL, updated_at = ? WHERE user_id = ? AND folder_category = 'drive' AND (is_public = 1 OR share_token IS NOT NULL)",
-                    (now(), uid),
-                )
+            # Lifecycle decoupling (v2.1.0-rc.2): disabling or expiry pauses public share access
+            # dynamically via owner active-status checks without destroying share_token/is_public.
+            # Re-enabling or extending expiry restores existing valid shares (explicitly revoked shares stay revoked;
+            # deleted sessions never resurrect).
             row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
             dto = _admin_user_dto(conn, row)
         for pp in part_paths:

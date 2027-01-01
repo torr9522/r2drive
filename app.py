@@ -644,11 +644,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/vendor/sortablejs/Sortable.min.js" and self.command in ("GET", "HEAD"):
                 return self.send_asset(os.path.join(SOURCE_DIR, "vendor", "sortablejs", "Sortable.min.js"), "text/javascript; charset=utf-8")
             if path == "/assets/v21_ui.css" and self.command in ("GET", "HEAD"):
-                return self.send_asset(os.path.join(SOURCE_DIR, "web", "v21_ui.css"), "text/css; charset=utf-8")
+                return self.send_asset(os.path.join(SOURCE_DIR, "web", "v21_ui.css"), "text/css; charset=utf-8", "no-cache")
             if path == "/assets/v21_ui.js" and self.command in ("GET", "HEAD"):
-                return self.send_asset(os.path.join(SOURCE_DIR, "web", "v21_ui.js"), "text/javascript; charset=utf-8")
+                return self.send_asset(os.path.join(SOURCE_DIR, "web", "v21_ui.js"), "text/javascript; charset=utf-8", "no-cache")
             if path == "/assets/dxwp.py" and self.command in ("GET", "HEAD"):
-                return self.send_asset(os.path.join(SOURCE_DIR, "client", "dxwp.py"), "text/x-python; charset=utf-8")
+                return self.send_asset(os.path.join(SOURCE_DIR, "client", "dxwp.py"), "text/x-python; charset=utf-8", "no-cache")
             if self.command in ("GET", "HEAD"):
                 return self.html(INDEX_HTML.replace("<title>dx-wp</title>", f"<title>{html.escape(SITE_NAME)}</title>"), kind="spa")
             raise HttpError(404, "Not found")
@@ -1811,6 +1811,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
                 self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", "0")
                 self.send_security_headers("public")
                 self.end_headers()
                 return
@@ -1826,7 +1827,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         disposition = "inline" if inline else "attachment; filename*=UTF-8''" + urllib.parse.quote(row["name"])
         self.send_header("Content-Disposition", disposition)
-        self.send_header("Cache-Control", "public, max-age=3600" if row["is_public"] else "no-store")
+        self.send_header("Cache-Control", "public, max-age=60, must-revalidate" if (row["is_public"] and row["file_category"] == "image_host") else "no-store")
         self.end_headers()
         if self.command == "HEAD":
             return
@@ -2053,13 +2054,13 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
-    def send_asset(self, path, content_type):
+    def send_asset(self, path, content_type, cache_control="public, max-age=31536000, immutable"):
         try:
             with open(path, "rb") as src:
                 data = src.read()
         except FileNotFoundError:
             raise HttpError(404, "资源不存在")
-        self.send_bytes(data, content_type, "public, max-age=31536000, immutable")
+        self.send_bytes(data, content_type, cache_control)
 
     def json(self, body, status=200, headers=None):
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -2075,6 +2076,8 @@ class Handler(BaseHTTPRequestHandler):
             for key, value in headers:
                 self.send_header(key, value)
         self.end_headers()
+        if self.command == "HEAD":
+            return
         try:
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
