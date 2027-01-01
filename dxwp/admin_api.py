@@ -291,6 +291,15 @@ def handle_admin_api(handler, auth_user, path, parsed):
         })
 
     m_user = re.match(r"^/api/admin/users/([^/]+)$", path)
+    if m_user and handler.command == "GET":
+        uid = urllib.parse.unquote(m_user.group(1))
+        with db() as conn:
+            target = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            if not target:
+                raise HttpError(404, "用户不存在", code="USER_NOT_FOUND")
+            mk_info = master_key_status(conn)
+            return handler.json({"user": _admin_user_dto(conn, target, mk_info), "masterKeyStatus": mk_info.get("status", "ok")})
+
     if m_user and handler.command == "PATCH":
         uid = urllib.parse.unquote(m_user.group(1))
         body = handler.read_json()

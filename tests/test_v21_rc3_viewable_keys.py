@@ -275,5 +275,51 @@ class DxwpV21Rc3ViewableKeysTests(unittest.TestCase):
             stop_server(srv3)
 
 
+
+    def test_spa_deep_links_and_admin_single_user_endpoint(self):
+        adm = self.admin
+        st, _, cr = adm.req("POST", "/api/admin/users", {"username": "nav-user", "note": "nav test"})
+        self.assertEqual(st, 201)
+        uid = cr["user"]["id"]
+
+        # GET /api/admin/users/<id> returns metadata WITHOUT plaintext apiKey
+        st, _, single = adm.req("GET", f"/api/admin/users/{uid}")
+        self.assertEqual(st, 200)
+        self.assertEqual(single["user"]["username"], "nav-user")
+        self.assertNotIn("apiKey", single)
+        self.assertNotIn("apiKey", single["user"])
+
+        # Missing user returns 404 USER_NOT_FOUND
+        st, _, nf = adm.req("GET", "/api/admin/users/nonexistent-user-id")
+        self.assertEqual(st, 404)
+        self.assertEqual(nf.get("code"), "USER_NOT_FOUND")
+
+        # Missing drive/image folder returns 404 FOLDER_NOT_FOUND
+        st, _, fnf = adm.req("GET", "/api/drive/files?folderId=missing-folder-id", headers={"X-Target-User": uid})
+        self.assertEqual(st, 404)
+        self.assertEqual(fnf.get("code"), "FOLDER_NOT_FOUND")
+        st, _, inf = adm.req("GET", "/api/image-host/files?folderId=missing-img-folder", headers={"X-Target-User": uid})
+        self.assertEqual(st, 404)
+        self.assertEqual(inf.get("code"), "FOLDER_NOT_FOUND")
+
+        # SPA deep-link paths serve index HTML cleanly with absolute asset paths
+        for route in [
+            "/drive",
+            "/drive/folders/abc-123",
+            "/images",
+            "/images/folders/img-123",
+            "/users",
+            f"/users/{uid}/drive",
+            f"/users/{uid}/drive/folders/abc-123",
+            f"/users/{uid}/images",
+            f"/users/{uid}/images/folders/img-123",
+        ]:
+            req = urllib.request.Request(f"{self.admin.base_url}{route}")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                body = resp.read().decode("utf-8")
+                self.assertIn("/assets/v21_ui.js", body)
+                self.assertIn("/assets/v21_ui.css", body)
+
 if __name__ == "__main__":
     unittest.main()

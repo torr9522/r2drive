@@ -107,3 +107,10 @@ button.mobile-create-user{display:none}
 @media(max-width:920px){
   .user-key-code{max-width:100%;word-break:break-all;white-space:normal}
 }
+
+/* v2.1.0-rc.3 local refresh button feedback & cross-user upload tag */
+@keyframes dxwp-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+.toolbar-refresh-btn{white-space:nowrap}
+[data-refresh-btn="1"].is-refreshing svg{animation:dxwp-spin .75s linear infinite}
+[data-refresh-btn="1"]:disabled{opacity:.65;cursor:wait}
+.task-user-pill{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:11px;font-weight:700;flex:none}

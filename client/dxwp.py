@@ -292,7 +292,7 @@ class DxwpClient:
             raise CliError(f"查询续传偏移失败 (HTTP {status})", map_http_exit(status), f"HTTP_{status}", status)
         return int(resp_hdrs.get("upload-offset") or "0")
 
-    def patch_chunk_stream(self, upload_id, file_path, offset, length, simulate_drop_after=None):
+    def patch_chunk_stream(self, upload_id, file_path, offset, length, simulate_drop_after=None, rate_limit_bps=0):
         # Compute chunk SHA-256 in O(IO_BUF_SIZE) RAM
         h = hashlib.sha256()
         rem = length
@@ -322,6 +322,7 @@ class DxwpClient:
                 conn.endheaders()
                 rem = length
                 sent_in_chunk = 0
+                chunk_t0 = time.monotonic()
                 with open(file_path, "rb") as f:
                     f.seek(offset)
                     while rem > 0:
@@ -335,6 +336,11 @@ class DxwpClient:
                         conn.send(buf)
                         sent_in_chunk += len(buf)
                         rem -= len(buf)
+                        if rate_limit_bps and rate_limit_bps > 0:
+                            expected = sent_in_chunk / float(rate_limit_bps)
+                            elapsed = time.monotonic() - chunk_t0
+                            if expected > elapsed:
+                                time.sleep(expected - elapsed)
                 resp = conn.getresponse()
                 raw = resp.read().decode("utf-8", errors="replace")
                 resp_hdrs = {k.lower(): v for k, v in resp.getheaders()}
@@ -496,6 +502,7 @@ def upload_one_file(
     stop_after_bytes=None,
     simulate_drop_at_bytes=None,
     skip_existing=False,
+    rate_limit_bps=0,
 ):
     p = pathlib.Path(file_path).resolve()
     if not p.is_file():
@@ -661,7 +668,7 @@ def upload_one_file(
             tc0 = time.monotonic()
             try:
                 up_info = client.patch_chunk_stream(
-                    upload_id, str(p), offset, to_send, simulate_drop_after=sim_drop_arg
+                    upload_id, str(p), offset, to_send, simulate_drop_after=sim_drop_arg, rate_limit_bps=rate_limit_bps
                 )
                 tc_sec = max(0.0005, time.monotonic() - tc0)
                 if first_chunk_sec is None:
@@ -802,12 +809,14 @@ def main():
     p_up.add_argument("--chunk-size", default="8M", help="分片大小（默认 8M）")
     p_up.add_argument("--direct-threshold", default="8M", help="超过此大小自动走分片断点续传（默认 8M）")
     p_up.add_argument("--retries", type=int, default=5, help="网络错误重试次数（默认 5）")
+    p_up.add_argument("--rate-limit", default="0", help="上传限速，例如 256K、2M（默认 0 不限速）")
     p_up.add_argument("--skip-existing", action="store_true", help="若目标目录已存在同名同大小同 SHA256 文件则直接跳过")
     p_up.add_argument("--stop-after-bytes", type=int, default=None, help=argparse.SUPPRESS)
     p_up.add_argument("--simulate-drop-at-bytes", type=int, default=None, help=argparse.SUPPRESS)
 
     p_res = sub.add_parser("resume", help="继续本地记录中未完成的断点续传任务")
     p_res.add_argument("--retries", type=int, default=5, help="网络错误重试次数（默认 5）")
+    p_res.add_argument("--rate-limit", default="0", help="续传限速，例如 256K、2M（默认 0 不限速）")
 
     p_dl = sub.add_parser("download", help="下载指定文件并核验 SHA256")
     p_dl.add_argument("file_id", help="文件 ID")
@@ -893,6 +902,7 @@ def main():
         if args.cmd == "upload":
             chunk_size = parse_size(args.chunk_size)
             direct_threshold = parse_size(args.direct_threshold)
+            rate_limit_bps = parse_size(args.rate_limit) if str(args.rate_limit).strip() not in ('', '0') else 0
             results = []
             for fp in args.files:
                 res = upload_one_file(
@@ -908,6 +918,7 @@ def main():
                     stop_after_bytes=args.stop_after_bytes,
                     simulate_drop_at_bytes=args.simulate_drop_at_bytes,
                     skip_existing=args.skip_existing,
+                    rate_limit_bps=rate_limit_bps,
                 )
                 results.append(res)
             if args.json:
@@ -939,6 +950,7 @@ def main():
                 out = {"ok": True, "resumed": []}
                 print(json.dumps(out, ensure_ascii=False, indent=2) if args.json else "当前没有待续传的任务。")
                 sys.exit(EXIT_OK)
+            rate_limit_bps = parse_size(args.rate_limit) if str(args.rate_limit).strip() not in ('', '0') else 0
             results = []
             for fp_key, entry in list(rstate.items()):
                 res = upload_one_file(
@@ -951,6 +963,7 @@ def main():
                     0,
                     args.retries,
                     quiet_progress=args.json,
+                    rate_limit_bps=rate_limit_bps,
                 )
                 results.append(res)
             print(json.dumps({"ok": True, "resumed": results}, ensure_ascii=False, indent=2) if args.json else f"已完成 {len(results)} 个续传任务。")

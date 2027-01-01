@@ -1,4 +1,4 @@
-/* dx-wp v2.1.0 Multi-User, Key Login, Admin Console, AI Prompt & Resumable Chunked Upload UI */
+/* dx-wp v2.1.0-rc.3 Multi-User, Viewable Keys, History API Router, Multi-Tab Isolation, Local Refresh & Resumable Uploads */
 (function () {
   // Extend shared state S cleanly without breaking existing fields
   Object.assign(S, {
@@ -11,11 +11,14 @@
     managingUser: null,
     adminUsers: [],
     adminDisk: null,
+    adminMasterKeyStatus: "ok",
     adminSearch: "",
     userModal: null,
     keyRevealModal: null,
+    resetKeyModal: null,
     userDeleteModal: null,
     resumableSaved: [],
+    sortParam: "",
   });
 
   // Add linear 24x24 SVG icons matching dx-wp DESIGN_SYSTEM.md
@@ -30,12 +33,27 @@
     pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
     play: '<polygon points="6 4 20 12 6 20 6 4"/>',
     ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
-    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     fileCode: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/>',
     eyeOff: '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',
   });
 
+  // Transient in-memory revealed keys map (NEVER persisted in localStorage/sessionStorage!)
+  const _revealedKeys = new Map();
+
+  // Per-tab navigation coordination, stale-response cancellation & refresh guards
+  let _navSeq = 0;
+  let _navController = null;
+  let _refreshBusy = false;
+  let _lastOwnDriveFolder = "root";
+  let _lastOwnImageFolder = "root";
+  let _searchUrlTimer = null;
+  let _scrollSaveTimer = null;
+  let _imageViewPinnedInTab = false;
+
   const RESUME_STORAGE_KEY = "dxwp_resumable_uploads_v1";
+  const SCROLL_KEY_PREFIX = "dxwp_scroll_v1:";
+  const LAST_UID_KEY = "dxwp_last_uid_v1";
+  const FORBIDDEN_QUERY_PARAMS = new Set(["key", "apikey", "api_key", "token", "password", "pass", "cookie", "secret", "auth", "authorization"]);
   const DEFAULT_CHUNK_THRESHOLD = 8 * 1024 * 1024; // 8 MiB
   const DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB
 
@@ -45,6 +63,53 @@
   function getChunkSize() {
     return typeof window.__DXWP_CHUNK_SIZE__ === "number" ? window.__DXWP_CHUNK_SIZE__ : DEFAULT_CHUNK_SIZE;
   }
+  function currentTargetUserId() {
+    return S.managingUser && S.role === "admin" ? S.managingUser.id : null;
+  }
+
+  // === PER-TAB SCROLL PERSISTENCE (sessionStorage is strictly tab-isolated!) ===
+  function currentRouteKey() {
+    return SCROLL_KEY_PREFIX + location.pathname + location.search;
+  }
+  function saveCurrentTabScroll() {
+    if (S.view !== "drive" && S.view !== "imageHost" && S.view !== "users") return;
+    try {
+      const top = Math.max(0, Math.round(imageScrollTop() || 0));
+      sessionStorage.setItem(currentRouteKey(), String(top));
+    } catch {}
+  }
+  function readSavedTabScroll() {
+    try {
+      const raw = sessionStorage.getItem(currentRouteKey());
+      const n = raw != null ? Number(raw) : 0;
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  }
+  function clearTabSessionState() {
+    try {
+      sessionStorage.removeItem(LAST_UID_KEY);
+      sessionStorage.removeItem(RESUME_STORAGE_KEY);
+      const rm = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith(SCROLL_KEY_PREFIX)) rm.push(k);
+      }
+      rm.forEach((k) => sessionStorage.removeItem(k));
+    } catch {}
+  }
+  window.addEventListener("beforeunload", saveCurrentTabScroll);
+  window.addEventListener(
+    "scroll",
+    () => {
+      clearTimeout(_scrollSaveTimer);
+      _scrollSaveTimer = setTimeout(saveCurrentTabScroll, 150);
+    },
+    true
+  );
+
+  // === RESUMABLE UPLOAD SESSION STORAGE (TAB-SCOPED) ===
   function loadSavedResumable() {
     try {
       const raw = sessionStorage.getItem(RESUME_STORAGE_KEY);
@@ -69,6 +134,136 @@
     persistSavedResumable(loadSavedResumable().filter((x) => x.uploadId !== uploadId));
   }
 
+  // === URL ROUTER (HISTORY API, ZERO SECRETS, TAB-INDEPENDENT) ===
+  function safeDecode(seg) {
+    try {
+      return decodeURIComponent(seg);
+    } catch {
+      return seg;
+    }
+  }
+  function parseLocation(loc = location) {
+    const rawParams = new URLSearchParams(loc.search || "");
+    let hadForbidden = false;
+    const cleanParams = new URLSearchParams();
+    for (const [k, v] of rawParams.entries()) {
+      if (FORBIDDEN_QUERY_PARAMS.has(k.toLowerCase())) {
+        hadForbidden = true;
+        continue;
+      }
+      cleanParams.set(k, v);
+    }
+    const q = (cleanParams.get("q") || "").slice(0, 200);
+    const viewParam = cleanParams.get("view");
+    const sortParam = (cleanParams.get("sort") || "").slice(0, 40);
+    const p = (loc.pathname || "/").replace(/\/+$/, "") || "/";
+
+    let parsed = { view: "drive", targetUserId: null, folderId: "root", isDefaultRoot: p === "/", q, viewMode: null, sortParam, hadForbidden };
+    let m;
+    if (p === "/users") {
+      parsed = { ...parsed, view: "users", targetUserId: null, folderId: "root", isDefaultRoot: false };
+    } else if ((m = p.match(/^\/users\/([^/]+)\/drive\/folders\/([^/]+)$/))) {
+      parsed = { ...parsed, view: "drive", targetUserId: safeDecode(m[1]), folderId: safeDecode(m[2]) || "root", isDefaultRoot: false };
+    } else if ((m = p.match(/^\/users\/([^/]+)\/drive$/))) {
+      parsed = { ...parsed, view: "drive", targetUserId: safeDecode(m[1]), folderId: "root", isDefaultRoot: false };
+    } else if ((m = p.match(/^\/users\/([^/]+)\/images\/folders\/([^/]+)$/))) {
+      parsed = { ...parsed, view: "imageHost", targetUserId: safeDecode(m[1]), folderId: safeDecode(m[2]) || "root", isDefaultRoot: false };
+    } else if ((m = p.match(/^\/users\/([^/]+)\/images$/))) {
+      parsed = { ...parsed, view: "imageHost", targetUserId: safeDecode(m[1]), folderId: "root", isDefaultRoot: false };
+    } else if ((m = p.match(/^\/users\/([^/]+)$/))) {
+      parsed = { ...parsed, view: "drive", targetUserId: safeDecode(m[1]), folderId: "root", isDefaultRoot: false };
+    } else if ((m = p.match(/^\/drive\/folders\/([^/]+)$/))) {
+      parsed = { ...parsed, view: "drive", targetUserId: null, folderId: safeDecode(m[1]) || "root", isDefaultRoot: false };
+    } else if (p === "/drive") {
+      parsed = { ...parsed, view: "drive", targetUserId: null, folderId: "root", isDefaultRoot: false };
+    } else if ((m = p.match(/^\/images\/folders\/([^/]+)$/))) {
+      parsed = { ...parsed, view: "imageHost", targetUserId: null, folderId: safeDecode(m[1]) || "root", isDefaultRoot: false };
+    } else if (p === "/images") {
+      parsed = { ...parsed, view: "imageHost", targetUserId: null, folderId: "root", isDefaultRoot: false };
+    }
+    if (viewParam === "list" || viewParam === "grid") {
+      parsed.viewMode = viewParam;
+    }
+    return parsed;
+  }
+
+  function buildCurrentUrl() {
+    let basePath = "/drive";
+    const tid = currentTargetUserId();
+    if (S.view === "users") {
+      basePath = "/users";
+    } else if (S.view === "imageHost") {
+      const f = S.imageFolder && S.imageFolder !== "root" ? `/folders/${enc(S.imageFolder)}` : "";
+      basePath = tid ? `/users/${enc(tid)}/images${f}` : `/images${f}`;
+    } else {
+      const f = S.folder && S.folder !== "root" ? `/folders/${enc(S.folder)}` : "";
+      basePath = tid ? `/users/${enc(tid)}/drive${f}` : `/drive${f}`;
+    }
+    const params = new URLSearchParams();
+    const qVal = S.view === "users" ? S.adminSearch : S.search;
+    if (qVal && qVal.trim()) params.set("q", qVal);
+    if (S.view === "imageHost" && (_imageViewPinnedInTab || S.imageViewMode === "list")) {
+      params.set("view", S.imageViewMode === "list" ? "list" : "grid");
+    }
+    if (S.sortParam) params.set("sort", S.sortParam);
+    const qs = params.toString();
+    return qs ? `${basePath}?${qs}` : basePath;
+  }
+
+  function syncUrl(mode = "push") {
+    if (S.view === "login" || S.view === "init" || S.view === "loading") return;
+    const nextUrl = buildCurrentUrl();
+    const curUrl = location.pathname + location.search;
+    if (nextUrl === curUrl) return;
+    if (mode === "push") {
+      saveCurrentTabScroll();
+      history.pushState({ dxwp: true }, "", nextUrl);
+    } else {
+      history.replaceState({ dxwp: true }, "", nextUrl);
+    }
+  }
+
+  function updatePageTitle() {
+    const base = S.siteName || "dx-wp";
+    if (S.view === "users") {
+      document.title = `用户管理 - ${base}`;
+    } else if (S.managingUser && S.role === "admin") {
+      const kind = S.view === "imageHost" ? "图床" : "网盘";
+      document.title = `${S.managingUser.username} 的${kind} - ${base}`;
+    } else if (S.view === "imageHost") {
+      document.title = `我的图床 - ${base}`;
+    } else {
+      document.title = base;
+    }
+  }
+
+  // === REQUEST SEQUENCE & STALE-RESPONSE PROTECTION ===
+  function beginNavRequest() {
+    if (_navController) {
+      try {
+        _navController.abort();
+      } catch {}
+    }
+    _navController = new AbortController();
+    const seq = ++_navSeq;
+    return { seq, signal: _navController.signal };
+  }
+  function isAbortError(err) {
+    return Boolean(err && (err.name === "AbortError" || err.aborted));
+  }
+  function isNetworkError(err) {
+    return Boolean(err && !err.status && (err.name === "TypeError" || /Failed to fetch|NetworkError|Load failed/i.test(String(err.message || ""))));
+  }
+
+  function setRefreshButtonsBusy(busy) {
+    _refreshBusy = Boolean(busy);
+    document.querySelectorAll('[data-refresh-btn="1"]').forEach((btn) => {
+      btn.disabled = _refreshBusy;
+      btn.classList.toggle("is-refreshing", _refreshBusy);
+      btn.setAttribute("aria-busy", _refreshBusy ? "true" : "false");
+    });
+  }
+
   function isWorkspacePath(path) {
     return (
       path.startsWith("/api/stats") ||
@@ -79,17 +274,22 @@
     );
   }
 
-  // Wrap api() to transparently attach X-Target-User when admin manages another user
+  // Wrap api() to transparently attach X-Target-User (respecting explicit override!)
   const _origApi = window.api;
   window.api = async function api(path, opt = {}) {
     const headers = new Headers(opt.headers || {});
-    if (S.managingUser && S.role === "admin" && isWorkspacePath(path)) {
+    if (Object.prototype.hasOwnProperty.call(opt, "targetUserId")) {
+      if (opt.targetUserId) headers.set("X-Target-User", opt.targetUserId);
+      else headers.delete("X-Target-User");
+    } else if (!headers.has("X-Target-User") && S.managingUser && S.role === "admin" && isWorkspacePath(path)) {
       headers.set("X-Target-User", S.managingUser.id);
     }
-    return _origApi(path, { ...opt, headers });
+    const cleanOpt = { ...opt, headers };
+    delete cleanOpt.targetUserId;
+    return _origApi(path, cleanOpt);
   };
 
-  // Wrap sendUploadXhr to forward X-Target-User when admin uploads into managed user's space
+  // Wrap sendUploadXhr to forward X-Target-User from captured task targetUserId (NEVER current view!)
   const _origSendUploadXhr = window.sendUploadXhr;
   window.sendUploadXhr = function sendUploadXhr(t, conflictPolicy) {
     return new Promise((resolve, reject) => {
@@ -156,6 +356,12 @@
     return `<div class="quota-box"><div class="quota-head"><span>${label}</span><span>${pct}%</span></div><div class="quota-bar ${cls}"><i style="width:${pct}%"></i></div><small>${fmtSize(used)} / ${fmtSize(quota)}</small></div>`;
   }
 
+  function statusBadgeHtml(st) {
+    if (st === "disabled") return '<span class="status-pill disabled">已禁用</span>';
+    if (st === "expired") return '<span class="status-pill expired">已过期</span>';
+    return '<span class="status-pill active">正常</span>';
+  }
+
   // Admin cross-user management banner
   function managingBannerHtml() {
     if (!S.managingUser || S.role !== "admin") return "";
@@ -168,48 +374,450 @@
     return `<div class="manage-banner" id="manageUserBanner" role="region" aria-label="管理员跨用户视角"><div class="manage-banner-info">${svgIcon("shield")}<span>当前正在管理「<b>${esc(u.username)}</b>」的${viewLabel}（管理员视角）</span>${u.status && u.status !== "active" ? statusBadgeHtml(u.status) : ""}</div><div class="manage-banner-actions">${switchBtn}<button type="button" class="secondary" onclick="exitManagedUser('users')">${svgIcon("arrowLeft")}<span>返回用户管理</span></button><button type="button" class="primary" onclick="exitManagedUser('drive')">回到我的网盘</button></div></div>`;
   }
 
-  function statusBadgeHtml(st) {
-    if (st === "disabled") return '<span class="status-pill disabled">已禁用</span>';
-    if (st === "expired") return '<span class="status-pill expired">已过期</span>';
-    return '<span class="status-pill active">正常</span>';
+  function refreshQuotaWidgetDom() {
+    const html = quotaWidgetHtml();
+    document.querySelectorAll(".quota-box").forEach((el) => {
+      el.outerHTML = html;
+    });
   }
 
-  // Override navHtml & drawerHtml to add admin-only "用户管理" + quota box
+  function refreshManageBannerDom() {
+    const existing = $("manageUserBanner");
+    if (S.managingUser && S.role === "admin") {
+      if (existing) existing.outerHTML = managingBannerHtml();
+    } else if (existing) {
+      existing.remove();
+    }
+  }
+
+  // === CENTRALIZED ANOMALY HANDLER ===
+  function dropToLoginState(message) {
+    _revealedKeys.clear();
+    S.csrfToken = "";
+    S.view = "login";
+    S.managingUser = null;
+    S.files = [];
+    S.folders = [];
+    S.imageFiles = [];
+    S.imageFolders = [];
+    S.adminUsers = [];
+    S.error = message || "登录状态已失效，请重新登录";
+    clearAllSelections();
+    render();
+    updatePageTitle();
+  }
+
+  function findSurvivingParentFolder(missingId, prevFolders, freshFolders) {
+    const freshIds = new Set((freshFolders || []).map((x) => x.id));
+    if (missingId && freshIds.has(missingId)) return missingId;
+    const prevMap = new Map((prevFolders || []).map((x) => [x.id, x]));
+    let cur = prevMap.get(missingId)?.parentId || "root";
+    const visited = new Set([missingId]);
+    while (cur && cur !== "root" && !visited.has(cur)) {
+      if (freshIds.has(cur)) return cur;
+      visited.add(cur);
+      cur = prevMap.get(cur)?.parentId || "root";
+    }
+    return "root";
+  }
+
+  async function handleWorkspaceError(err, kind, prevFolders, { fromLocalRefresh = false } = {}) {
+    if (isAbortError(err)) return true;
+    if (err.status === 401) {
+      dropToLoginState(err.message || "登录状态已失效，请重新登录");
+      return true;
+    }
+    if (err.status === 403) {
+      if (err.code === "USER_DISABLED" || err.code === "USER_EXPIRED") {
+        dropToLoginState(err.message || "账号状态异常，请重新登录");
+        return true;
+      }
+      if (S.role !== "admin") {
+        S.managingUser = null;
+        S.folder = "root";
+        S.imageFolder = "root";
+        S.view = "drive";
+        syncUrl("replace");
+        toast(err.message || "无权访问该空间，已返回我的网盘", true);
+        await window.refresh(false, { urlMode: "replace" });
+        return true;
+      }
+    }
+    if (err.status === 404 && err.code === "USER_NOT_FOUND") {
+      S.managingUser = null;
+      S.folder = "root";
+      S.imageFolder = "root";
+      S.search = "";
+      clearAllSelections();
+      if (S.role === "admin") {
+        S.view = "users";
+        syncUrl("replace");
+        toast("当前管理的用户不存在或已被删除，已返回用户管理", true);
+        await window.refreshUsers({ urlMode: "replace" });
+      } else {
+        S.view = "drive";
+        syncUrl("replace");
+        await window.refresh(false, { urlMode: "replace" });
+      }
+      return true;
+    }
+    if (err.status === 404 && (err.code === "FOLDER_NOT_FOUND" || /文件夹不存在/.test(String(err.message || "")))) {
+      const targetId = currentTargetUserId();
+      try {
+        const freshFolders = await api(kind === "imageHost" ? "/api/image-host/folders" : "/api/drive/folders", { targetUserId: targetId });
+        const missingId = kind === "imageHost" ? S.imageFolder : S.folder;
+        const fallback = findSurvivingParentFolder(missingId, prevFolders, freshFolders);
+        if (kind === "imageHost") {
+          S.imageFolders = freshFolders;
+          S.imageFolder = fallback;
+          if (!targetId) _lastOwnImageFolder = fallback;
+        } else {
+          S.folders = freshFolders;
+          S.folder = fallback;
+          if (!targetId) _lastOwnDriveFolder = fallback;
+        }
+        clearAllSelections();
+        syncUrl("replace");
+        toast(fallback === "root" ? "当前目录已被删除，已返回根目录" : "当前目录已被删除，已返回上级目录", true);
+        if (kind === "imageHost") await window.refreshImageHost(false, { urlMode: "replace" });
+        else await window.refresh(false, { urlMode: "replace" });
+        return true;
+      } catch (inner) {
+        if (inner.status === 404 && inner.code === "USER_NOT_FOUND") {
+          return handleWorkspaceError(inner, kind, prevFolders, { fromLocalRefresh });
+        }
+      }
+    }
+    if (isNetworkError(err)) {
+      toast("网络连接失败，请检查网络后重试（已保持当前位置）", true);
+      return true;
+    }
+    if (fromLocalRefresh) {
+      toast(err.message || "刷新失败，请稍后重试", true);
+      return true;
+    }
+    S.error = err.message || "加载失败";
+    render();
+    return true;
+  }
+
+  // === CORE VIEW LOADERS (STALE-SAFE + URL-SYNCED + SCROLL-AWARE) ===
+  window.refresh = async function refresh(preserveScroll = false, opts = {}) {
+    const scroll = preserveScroll ? imageScrollTop() : (opts.restoreScrollTop || 0);
+    const prevFolders = S.folders;
+    const snapTarget = currentTargetUserId();
+    const snapFolder = S.folder || "root";
+    const { seq, signal } = beginNavRequest();
+    if (opts.urlMode !== "none") syncUrl(opts.urlMode || "replace");
+    try {
+      const reqs = [
+        api("/api/drive/folders", { signal, targetUserId: snapTarget }),
+        api(`/api/drive/files?folderId=${enc(snapFolder)}`, { signal, targetUserId: snapTarget }),
+        api("/api/stats", { signal, targetUserId: snapTarget }),
+      ];
+      if (snapTarget && S.role === "admin") {
+        reqs.push(api(`/api/admin/users/${enc(snapTarget)}`, { signal }).catch((e) => ({ __userErr: e })));
+      }
+      const res = await Promise.all(reqs);
+      if (seq !== _navSeq) return;
+      const [folders, files, stats, userWrap] = res;
+      if (userWrap && userWrap.__userErr && userWrap.__userErr.status === 404) {
+        return handleWorkspaceError(userWrap.__userErr, "drive", prevFolders);
+      }
+      if (userWrap && userWrap.user) {
+        S.managingUser = {
+          id: userWrap.user.id,
+          username: userWrap.user.username,
+          status: userWrap.user.status,
+          quotaBytes: userWrap.user.quotaBytes,
+        };
+      }
+      S.folders = folders;
+      S.files = files;
+      S.stats = stats;
+      if (!snapTarget) _lastOwnDriveFolder = snapFolder;
+      S.error = "";
+      render();
+      updatePageTitle();
+      if (preserveScroll || opts.restoreScrollTop) {
+        restoreImageScroll(scroll);
+        requestAnimationFrame(() => restoreImageScroll(scroll));
+      }
+    } catch (err) {
+      if (seq !== _navSeq) return;
+      await handleWorkspaceError(err, "drive", prevFolders);
+    }
+  };
+
+  window.refreshImageHost = async function refreshImageHost(preserveScroll = false, opts = {}) {
+    const scroll = preserveScroll ? imageScrollTop() : (opts.restoreScrollTop || 0);
+    const prevFolders = S.imageFolders;
+    const snapTarget = currentTargetUserId();
+    const snapFolder = S.imageFolder || "root";
+    const { seq, signal } = beginNavRequest();
+    if (opts.urlMode !== "none") syncUrl(opts.urlMode || "replace");
+    try {
+      const reqs = [
+        api("/api/image-host/folders", { signal, targetUserId: snapTarget }),
+        api(`/api/image-host/files?folderId=${enc(snapFolder)}`, { signal, targetUserId: snapTarget }),
+        api("/api/stats", { signal, targetUserId: snapTarget }),
+      ];
+      if (snapTarget && S.role === "admin") {
+        reqs.push(api(`/api/admin/users/${enc(snapTarget)}`, { signal }).catch((e) => ({ __userErr: e })));
+      }
+      const res = await Promise.all(reqs);
+      if (seq !== _navSeq) return;
+      const [folders, files, stats, userWrap] = res;
+      if (userWrap && userWrap.__userErr && userWrap.__userErr.status === 404) {
+        return handleWorkspaceError(userWrap.__userErr, "imageHost", prevFolders);
+      }
+      if (userWrap && userWrap.user) {
+        S.managingUser = {
+          id: userWrap.user.id,
+          username: userWrap.user.username,
+          status: userWrap.user.status,
+          quotaBytes: userWrap.user.quotaBytes,
+        };
+      }
+      S.imageFolders = folders;
+      S.imageFiles = files;
+      S.stats = stats;
+      if (!snapTarget) _lastOwnImageFolder = snapFolder;
+      S.selectedImageIds = new Set([...S.selectedImageIds].filter((id) => files.some((f) => f.id === id)));
+      S.selectedImageFolderIds = new Set([...S.selectedImageFolderIds].filter((id) => folders.some((f) => f.id === id && f.parentId === snapFolder)));
+      S.error = "";
+      render();
+      updatePageTitle();
+      if (preserveScroll || opts.restoreScrollTop) {
+        restoreImageScroll(scroll);
+        requestAnimationFrame(() => restoreImageScroll(scroll));
+      }
+    } catch (err) {
+      if (seq !== _navSeq) return;
+      await handleWorkspaceError(err, "imageHost", prevFolders);
+    }
+  };
+
+  // Patch reloadDriveItems & reloadImageItems to be target-user-safe, update breadcrumbs & quota, and preserve scroll!
+  window.reloadDriveItems = async function reloadDriveItems(opts = {}) {
+    const snapTarget = currentTargetUserId();
+    const snapFolder = S.folder || "root";
+    const prevFolders = S.folders;
+    const reqs = [
+      api("/api/drive/folders", { signal: opts.signal, targetUserId: snapTarget }),
+      api(`/api/drive/files?folderId=${enc(snapFolder)}`, { signal: opts.signal, targetUserId: snapTarget }),
+      api("/api/stats", { signal: opts.signal, targetUserId: snapTarget }),
+    ];
+    if (snapTarget && S.role === "admin" && opts.checkUser) {
+      reqs.push(api(`/api/admin/users/${enc(snapTarget)}`, { signal: opts.signal }).catch((e) => ({ __userErr: e })));
+    }
+    const [folders, files, stats, userWrap] = await Promise.all(reqs);
+    if (S.view !== "drive" || currentTargetUserId() !== snapTarget || S.folder !== snapFolder) return false;
+    if (userWrap && userWrap.__userErr && userWrap.__userErr.status === 404) {
+      await handleWorkspaceError(userWrap.__userErr, "drive", prevFolders, { fromLocalRefresh: true });
+      return false;
+    }
+    if (userWrap && userWrap.user) {
+      S.managingUser = {
+        id: userWrap.user.id,
+        username: userWrap.user.username,
+        status: userWrap.user.status,
+        quotaBytes: userWrap.user.quotaBytes,
+      };
+      refreshManageBannerDom();
+    }
+    S.folders = folders;
+    S.files = files;
+    S.stats = stats;
+    S.driveSelected = new Set(
+      [...S.driveSelected].filter((key) => {
+        const [type, ...parts] = key.split(":");
+        const id = parts.join(":");
+        return type === "folder" ? folders.some((f) => f.id === id && f.parentId === snapFolder) : files.some((f) => f.id === id);
+      })
+    );
+    const crumbsEl = document.querySelector(".drive-toolbar .crumbs");
+    if (crumbsEl) crumbsEl.innerHTML = crumbs();
+    const folderGroup = document.querySelector(".drive-folder-group");
+    const fileGroup = document.querySelector(".drive-file-group");
+    const empty = document.querySelector(".drive-empty");
+    if (folderGroup) folderGroup.innerHTML = folders.filter((x) => x.parentId === snapFolder).map(folderRow).join("");
+    if (fileGroup) fileGroup.innerHTML = files.map(fileRow).join("");
+    if (empty) empty.hidden = folders.some((x) => x.parentId === snapFolder) || files.length > 0;
+    const driveSummary = `共 ${S.stats.totalFiles} 个文件 · ${fmtSize(S.stats.totalBytes)}`;
+    const hMuted = document.querySelector(".work>header:not(.mobile-header) p.muted");
+    const mSub = document.querySelector(".mobile-header .mobile-title small");
+    if (hMuted) hMuted.textContent = driveSummary;
+    if (mSub) mSub.textContent = driveSummary;
+    refreshQuotaWidgetDom();
+    filterVisibleItems();
+    updateManagementBar("drive");
+    initSortables("drive");
+    return true;
+  };
+
+  window.reloadImageItems = async function reloadImageItems(opts = {}) {
+    const snapTarget = currentTargetUserId();
+    const snapFolder = S.imageFolder || "root";
+    const prevFolders = S.imageFolders;
+    const reqs = [
+      api("/api/image-host/folders", { signal: opts.signal, targetUserId: snapTarget }),
+      api(`/api/image-host/files?folderId=${enc(snapFolder)}`, { signal: opts.signal, targetUserId: snapTarget }),
+      api("/api/stats", { signal: opts.signal, targetUserId: snapTarget }),
+    ];
+    if (snapTarget && S.role === "admin" && opts.checkUser) {
+      reqs.push(api(`/api/admin/users/${enc(snapTarget)}`, { signal: opts.signal }).catch((e) => ({ __userErr: e })));
+    }
+    const [folders, files, stats, userWrap] = await Promise.all(reqs);
+    if (S.view !== "imageHost" || currentTargetUserId() !== snapTarget || S.imageFolder !== snapFolder) return false;
+    if (userWrap && userWrap.__userErr && userWrap.__userErr.status === 404) {
+      await handleWorkspaceError(userWrap.__userErr, "imageHost", prevFolders, { fromLocalRefresh: true });
+      return false;
+    }
+    if (userWrap && userWrap.user) {
+      S.managingUser = {
+        id: userWrap.user.id,
+        username: userWrap.user.username,
+        status: userWrap.user.status,
+        quotaBytes: userWrap.user.quotaBytes,
+      };
+      refreshManageBannerDom();
+    }
+    S.imageFolders = folders;
+    S.imageFiles = files;
+    S.stats = stats;
+    S.selectedImageIds = new Set([...S.selectedImageIds].filter((id) => files.some((f) => f.id === id)));
+    S.selectedImageFolderIds = new Set([...S.selectedImageFolderIds].filter((id) => folders.some((f) => f.id === id && f.parentId === snapFolder)));
+    const crumbsEl = document.querySelector(".image-toolbar .crumbs");
+    if (crumbsEl) crumbsEl.innerHTML = imageCrumbs();
+    const folderGroup = document.querySelector(".image-folder-group");
+    const fileGroup = document.querySelector(".image-file-group");
+    const empty = document.querySelector(".image-empty");
+    const renderer = S.imageViewMode === "list" ? imageListRow : imageCard;
+    const currentFolders = folders.filter((x) => x.parentId === snapFolder);
+    if (folderGroup) folderGroup.innerHTML = currentFolders.map(imageFolderCard).join("");
+    if (fileGroup) fileGroup.innerHTML = files.map(renderer).join("");
+    if (empty) empty.hidden = currentFolders.length > 0 || files.length > 0;
+    const imgSummary = `${files.length} 张图片`;
+    const hMuted = document.querySelector(".work>header:not(.mobile-header) p.muted");
+    const mSub = document.querySelector(".mobile-header .mobile-title small");
+    if (hMuted) hMuted.textContent = imgSummary;
+    if (mSub) mSub.textContent = imgSummary;
+    refreshQuotaWidgetDom();
+    filterVisibleItems();
+    updateImageSelectionDom();
+    initSortables("image_host");
+    return true;
+  };
+
+  // === LOCAL REFRESH (NO FULL PAGE REBUILD, KEEPS SCROLL / SEARCH / UPLOADS / USER PERSPECTIVE) ===
+  window.localRefresh = async function localRefresh() {
+    if (_refreshBusy) return;
+    if (S.view === "users") {
+      setRefreshButtonsBusy(true);
+      try {
+        await window.refreshUsers({ urlMode: "none", preserveFocus: true, quietToast: false });
+      } finally {
+        setRefreshButtonsBusy(false);
+      }
+      return;
+    }
+    const view = S.view;
+    if (view !== "drive" && view !== "imageHost") return;
+    const prevFolders = view === "imageHost" ? S.imageFolders : S.folders;
+    const scroll = imageScrollTop();
+    setRefreshButtonsBusy(true);
+    try {
+      const ok =
+        view === "imageHost"
+          ? await window.reloadImageItems({ checkUser: true })
+          : await window.reloadDriveItems({ checkUser: true });
+      if (ok) {
+        restoreImageScroll(scroll);
+        toast("已刷新当前目录");
+      }
+    } catch (err) {
+      await handleWorkspaceError(err, view, prevFolders, { fromLocalRefresh: true });
+    } finally {
+      setRefreshButtonsBusy(false);
+    }
+  };
+
+  // Override navHtml & drawerHtml to add admin-only "用户管理" + quota box + guarded localRefresh
   window.navHtml = function navHtml(active) {
     const isAdmin = S.role === "admin";
     return `<nav class="nav-group"><button type="button" class="nav ${active === "drive" && !S.managingUser ? "active" : ""}" onclick="closeDrawer();goDrive()">${svgIcon("drive")}<span>我的网盘</span></button><button type="button" class="nav ${active === "imageHost" && !S.managingUser ? "active" : ""}" onclick="closeDrawer();goImageHost()">${svgIcon("image")}<span>我的图床</span></button>${isAdmin ? `<button type="button" class="nav ${active === "users" || S.managingUser ? "active" : ""}" onclick="closeDrawer();goUsers()">${svgIcon("users")}<span>用户管理</span></button>` : ""}</nav>`;
   };
 
   window.drawerHtml = function drawerHtml(active) {
-    const refreshCall = active === "users" ? "refreshUsers()" : active === "imageHost" ? "refreshImageHost(true)" : "refresh()";
-    return `<div class="mobile-drawer-backdrop" id="drawerBackdrop" onclick="closeDrawer()"></div><aside class="mobile-drawer" id="mobileDrawer"><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml(active)}${quotaWidgetHtml()}<div class="drawer-divider"></div><button type="button" class="nav drawer-refresh" onclick="closeDrawer();${refreshCall}">${svgIcon("refresh")}<span>刷新</span></button><button type="button" class="secondary logout drawer-logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside>`;
+    return `<div class="mobile-drawer-backdrop" id="drawerBackdrop" onclick="closeDrawer()"></div><aside class="mobile-drawer" id="mobileDrawer"><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml(active)}${quotaWidgetHtml()}<div class="drawer-divider"></div><button type="button" class="nav drawer-refresh" data-refresh-btn="1" onclick="closeDrawer();localRefresh()">${svgIcon("refresh")}<span>刷新</span></button><button type="button" class="secondary logout drawer-logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside>`;
   };
 
-  // Override goDrive / goImageHost so admin sidebar navigation ALWAYS returns to own space
+  // === NAVIGATION ACTIONS (HISTORY PUSH + CLEAN STATE TRANSITIONS) ===
+  window.enterDriveFolder = function enterDriveFolder(id) {
+    const nextId = id || "root";
+    if (S.view === "drive" && S.folder === nextId && !S.search) return;
+    S.folder = nextId;
+    if (!currentTargetUserId()) _lastOwnDriveFolder = nextId;
+    S.search = "";
+    S.error = "";
+    clearAllSelections();
+    window.refresh(false, { urlMode: "push" });
+  };
+
+  window.enterImageFolder = function enterImageFolder(id) {
+    const nextId = id || "root";
+    if (S.view === "imageHost" && S.imageFolder === nextId && !S.search) return;
+    S.imageFolder = nextId;
+    if (!currentTargetUserId()) _lastOwnImageFolder = nextId;
+    S.search = "";
+    S.error = "";
+    clearAllSelections();
+    window.refreshImageHost(false, { urlMode: "push" });
+  };
+
+  window.setImageViewMode = function setImageViewMode(mode) {
+    S.imageViewMode = mode === "list" ? "list" : "grid";
+    _imageViewPinnedInTab = true;
+    try {
+      localStorage.setItem("r2_image_view_mode", S.imageViewMode);
+    } catch {}
+    syncUrl("replace");
+    const scroll = imageScrollTop();
+    render();
+    requestAnimationFrame(() => restoreImageScroll(scroll));
+  };
+
   window.goDrive = function goDrive() {
     if (S.managingUser) {
       S.managingUser = null;
-      S.folder = "root";
+      S.folder = _lastOwnDriveFolder || "root";
+    } else if (S.view !== "drive") {
+      S.folder = _lastOwnDriveFolder || "root";
     }
     _revealedKeys.clear();
     S.view = "drive";
     S.search = "";
     S.error = "";
     clearAllSelections();
-    refresh();
+    window.refresh(false, { urlMode: "push" });
   };
+
   window.goImageHost = function goImageHost() {
     if (S.managingUser) {
       S.managingUser = null;
-      S.imageFolder = "root";
+      S.imageFolder = _lastOwnImageFolder || "root";
+    } else if (S.view !== "imageHost") {
+      S.imageFolder = _lastOwnImageFolder || "root";
     }
     _revealedKeys.clear();
     S.view = "imageHost";
     S.search = "";
     S.error = "";
     clearAllSelections();
-    refreshImageHost();
+    window.refreshImageHost(false, { urlMode: "push" });
   };
+
   window.goUsers = async function goUsers() {
     if (S.role !== "admin") return;
     S.managingUser = null;
@@ -217,12 +825,20 @@
     S.search = "";
     S.error = "";
     clearAllSelections();
-    await refreshUsers();
+    await window.refreshUsers({ urlMode: "push" });
   };
-  window.refreshUsers = async function refreshUsers() {
+
+  window.refreshUsers = async function refreshUsers(opts = {}) {
+    const { seq, signal } = beginNavRequest();
+    if (opts.urlMode !== "none") syncUrl(opts.urlMode || "replace");
+    const activeSearch = document.activeElement && document.activeElement.id === "userSearchInput";
+    const selStart = activeSearch ? document.activeElement.selectionStart : null;
+    const selEnd = activeSearch ? document.activeElement.selectionEnd : null;
+    const scroll = opts.preserveFocus ? imageScrollTop() : (opts.restoreScrollTop || 0);
     try {
       const q = S.adminSearch ? `?q=${enc(S.adminSearch)}` : "";
-      const data = await api(`/api/admin/users${q}`);
+      const data = await api(`/api/admin/users${q}`, { signal });
+      if (seq !== _navSeq) return;
       S.adminUsers = data.users || [];
       S.adminDisk = data.disk || null;
       S.adminMasterKeyStatus = data.masterKeyStatus || "ok";
@@ -232,16 +848,44 @@
         S.quotaBytes = selfRow.quotaBytes ?? null;
       }
       S.error = "";
+      render();
+      updatePageTitle();
+      if (opts.preserveFocus || opts.restoreScrollTop) {
+        restoreImageScroll(scroll);
+        requestAnimationFrame(() => restoreImageScroll(scroll));
+      }
+      if (activeSearch) {
+        const inp = $("userSearchInput");
+        if (inp) {
+          inp.focus({ preventScroll: true });
+          if (selStart != null && selEnd != null) {
+            try {
+              inp.setSelectionRange(selStart, selEnd);
+            } catch {}
+          }
+        }
+      }
+      if (opts.quietToast === false) toast("已刷新用户列表");
     } catch (e) {
+      if (seq !== _navSeq || isAbortError(e)) return;
+      if (e.status === 401) {
+        dropToLoginState(e.message || "登录状态已失效，请重新登录");
+        return;
+      }
+      if (isNetworkError(e)) {
+        toast("网络连接失败，请稍后重试", true);
+        return;
+      }
       S.error = e.message || "加载用户列表失败";
+      render();
     }
-    render();
   };
 
   window.enterManagedUser = function enterManagedUser(userId, targetView = "drive") {
     if (S.role !== "admin") return;
-    const found = S.adminUsers.find((u) => u.id === userId) || S.managingUser;
+    const found = S.adminUsers.find((u) => u.id === userId) || (S.managingUser && S.managingUser.id === userId ? S.managingUser : null);
     if (!found) return;
+    _revealedKeys.clear();
     S.managingUser = { id: found.id, username: found.username, status: found.status, quotaBytes: found.quotaBytes };
     S.folder = "root";
     S.imageFolder = "root";
@@ -249,21 +893,166 @@
     S.error = "";
     clearAllSelections();
     S.view = targetView;
-    if (targetView === "imageHost") refreshImageHost();
-    else refresh();
+    if (targetView === "imageHost") window.refreshImageHost(false, { urlMode: "push" });
+    else window.refresh(false, { urlMode: "push" });
   };
 
   window.exitManagedUser = function exitManagedUser(dest = "users") {
     S.managingUser = null;
-    S.folder = "root";
-    S.imageFolder = "root";
+    S.folder = _lastOwnDriveFolder || "root";
+    S.imageFolder = _lastOwnImageFolder || "root";
     S.search = "";
     clearAllSelections();
-    if (dest === "users" && S.role === "admin") goUsers();
-    else goDrive();
+    if (dest === "users" && S.role === "admin") window.goUsers();
+    else window.goDrive();
   };
 
-  // Override init() to populate richer /api/me fields & resumable session recovery
+  // === RESTORE VIEW FROM CURRENT BROWSER URL (INIT / F5 / POPSTATE / DIRECT LINK) ===
+  async function applyRouteFromLocation({ fromPopstate = false, restoreScroll = false } = {}) {
+    const route = parseLocation(location);
+    if (route.hadForbidden) {
+      const clean = new URL(location.href);
+      for (const k of [...clean.searchParams.keys()]) {
+        if (FORBIDDEN_QUERY_PARAMS.has(k.toLowerCase())) clean.searchParams.delete(k);
+      }
+      history.replaceState({ dxwp: true }, "", clean.pathname + clean.search);
+    }
+
+    S.sortParam = route.sortParam || "";
+    const savedScroll = restoreScroll ? readSavedTabScroll() : 0;
+    const urlMode = fromPopstate ? "none" : "replace";
+
+    if ((route.view === "users" || route.targetUserId) && S.role !== "admin") {
+      S.managingUser = null;
+      S.view = "drive";
+      S.folder = "root";
+      S.search = "";
+      clearAllSelections();
+      syncUrl("replace");
+      toast("仅管理员可访问该页面，已返回我的网盘", true);
+      await window.refresh(false, { urlMode: "replace" });
+      return;
+    }
+
+    if (route.view === "users") {
+      S.managingUser = null;
+      S.view = "users";
+      S.adminSearch = route.q || "";
+      S.search = "";
+      clearAllSelections();
+      await window.refreshUsers({ urlMode, restoreScrollTop: savedScroll });
+      return;
+    }
+
+    if (route.targetUserId && S.role === "admin") {
+      let targetObj = null;
+      try {
+        const res = await api(`/api/admin/users/${enc(route.targetUserId)}`);
+        targetObj = res.user;
+      } catch (err) {
+        if (err.status === 401) {
+          dropToLoginState(err.message || "登录状态已失效，请重新登录");
+          return;
+        }
+        if (err.status === 404) {
+          S.managingUser = null;
+          S.view = "users";
+          S.folder = "root";
+          S.imageFolder = "root";
+          S.search = "";
+          clearAllSelections();
+          syncUrl("replace");
+          toast("当前管理的用户不存在或已被删除，已返回用户管理", true);
+          await window.refreshUsers({ urlMode: "replace" });
+          return;
+        }
+        if (isNetworkError(err)) {
+          toast("网络连接失败，请稍后重试", true);
+          return;
+        }
+        S.error = err.message || "读取目标用户失败";
+        render();
+        return;
+      }
+      if (targetObj.id === S.userId) {
+        S.managingUser = null;
+      } else {
+        S.managingUser = {
+          id: targetObj.id,
+          username: targetObj.username,
+          status: targetObj.status,
+          quotaBytes: targetObj.quotaBytes,
+        };
+      }
+    } else {
+      S.managingUser = null;
+    }
+
+    clearAllSelections();
+    if (route.view === "imageHost") {
+      S.view = "imageHost";
+      S.imageFolder = route.folderId || "root";
+      S.search = route.q || "";
+      if (route.viewMode) {
+        S.imageViewMode = route.viewMode;
+        _imageViewPinnedInTab = true;
+      } else {
+        _imageViewPinnedInTab = false;
+      }
+      await window.refreshImageHost(false, { urlMode, restoreScrollTop: savedScroll });
+    } else {
+      S.view = "drive";
+      S.folder = route.folderId || "root";
+      S.search = route.q || "";
+      await window.refresh(false, { urlMode, restoreScrollTop: savedScroll });
+    }
+  }
+
+  window.addEventListener("popstate", () => {
+    if (S.view === "login" || S.view === "init" || S.view === "loading") return;
+    applyRouteFromLocation({ fromPopstate: true, restoreScroll: true });
+  });
+
+  function applySessionMe(me) {
+    S.userId = me.id || "";
+    S.username = me.username;
+    S.role = me.role;
+    S.csrfToken = me.csrfToken || getCsrfToken();
+    S.quotaBytes = me.quotaBytes ?? null;
+    S.usedBytes = me.usedBytes ?? 0;
+    S.reservedBytes = me.reservedBytes ?? 0;
+    S.expiresAt = me.expiresAt ?? null;
+  }
+
+  async function enterAfterAuth(me, { fromLoginAction = false } = {}) {
+    const prevUid = (() => {
+      try {
+        return sessionStorage.getItem(LAST_UID_KEY) || "";
+      } catch {
+        return "";
+      }
+    })();
+    const sameIdentity = Boolean(prevUid && prevUid === me.id);
+    applySessionMe(me);
+    try {
+      sessionStorage.setItem(LAST_UID_KEY, me.id);
+    } catch {}
+
+    if (fromLoginAction && !sameIdentity) {
+      S.managingUser = null;
+      S.folder = "root";
+      S.imageFolder = "root";
+      S.search = "";
+      S.adminSearch = "";
+      S.view = "drive";
+      history.replaceState({ dxwp: true }, "", "/drive");
+      await window.refresh(false, { urlMode: "replace" });
+      return;
+    }
+    await applyRouteFromLocation({ fromPopstate: false, restoreScroll: !fromLoginAction });
+  }
+
+  // Override init() to restore exact route from URL on F5 / deep-link open
   window.init = async function init() {
     S.resumableSaved = loadSavedResumable();
     try {
@@ -276,16 +1065,7 @@
       }
       try {
         const me = await api("/api/me");
-        S.userId = me.id || "";
-        S.username = me.username;
-        S.role = me.role;
-        S.csrfToken = me.csrfToken || getCsrfToken();
-        S.quotaBytes = me.quotaBytes ?? null;
-        S.usedBytes = me.usedBytes ?? 0;
-        S.reservedBytes = me.reservedBytes ?? 0;
-        S.expiresAt = me.expiresAt ?? null;
-        S.view = "drive";
-        await refresh();
+        await enterAfterAuth(me, { fromLoginAction: false });
       } catch {
         S.view = "login";
         render();
@@ -297,7 +1077,48 @@
     }
   };
 
-  // Override auth() with "账号登录 | 密钥登录" tabs
+  window.submitInit = async function submitInit(e) {
+    e.preventDefault();
+    const btn = e.target.querySelector("button.primary");
+    if (btn) {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "初始化中...";
+    }
+    const creds = fd(e);
+    S.loginUser = creds.username;
+    try {
+      const me = await api("/api/initialize", { method: "POST", body: JSON.stringify(creds) });
+      S.error = "";
+      S.loginUser = "";
+      await enterAfterAuth(me, { fromLoginAction: true });
+    } catch (err) {
+      S.error = err.message;
+      render();
+    }
+  };
+
+  window.submitLogin = async function submitLogin(e) {
+    e.preventDefault();
+    const btn = e.target.querySelector("button.primary");
+    if (btn) {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "登录中...";
+    }
+    const creds = fd(e);
+    S.loginUser = creds.username;
+    try {
+      const me = await api("/api/login", { method: "POST", body: JSON.stringify(creds) });
+      S.error = "";
+      S.loginUser = "";
+      await enterAfterAuth(me, { fromLoginAction: true });
+    } catch (err) {
+      S.error = err.message;
+      render();
+    }
+  };
+
   window.switchLoginTab = function switchLoginTab(tab) {
     S.loginTab = tab === "key" ? "key" : "account";
     S.error = "";
@@ -316,15 +1137,7 @@
     try {
       const me = await api("/api/login/key", { method: "POST", body: JSON.stringify({ apiKey: rawKey }) });
       S.error = "";
-      S.userId = me.id || "";
-      S.username = me.username;
-      S.role = me.role;
-      S.csrfToken = me.csrfToken || getCsrfToken();
-      S.quotaBytes = me.quotaBytes ?? null;
-      S.usedBytes = me.usedBytes ?? 0;
-      S.managingUser = null;
-      S.view = "drive";
-      await refresh();
+      await enterAfterAuth(me, { fromLoginAction: true });
     } catch (err) {
       S.error = err.message || "密钥登录失败";
       render();
@@ -334,7 +1147,7 @@
   window.auth = function auth(isInit) {
     app.className = "auth";
     if (isInit) {
-      app.innerHTML = `<form class="card" id="initForm"><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>私人网盘</small></span></div><h1>创建系统管理员</h1><p>首次部署需要创建管理员账户。</p>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}${S.adminMasterKeyStatus === "missing" || S.adminMasterKeyStatus === "invalid" ? `<div class="mk-warn-banner" role="alert">检测到加密主密钥缺失或异常：现有普通用户 API 摘要认证仍可正常使用，但管理员查看/复制/新建/重置密钥已暂停，请先从受限备份恢复服务器主密钥。</div>` : ""}<label><span>用户名</span><input name="username" value="${esc(S.loginUser)}" autocomplete="username" minlength="3" maxlength="32" required></label><label><span>密码</span><span class="pw-wrap"><input name="password" type="password" autocomplete="new-password" minlength="10" required><button type="button" class="pw-toggle" onclick="togglePw(this)" title="显示密码" aria-label="显示密码">${svgIcon("eye")}</button></span></label><button class="primary full">完成初始化</button></form>`;
+      app.innerHTML = `<form class="card" id="initForm"><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>私人网盘</small></span></div><h1>创建系统管理员</h1><p>首次部署需要创建管理员账户。</p>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<label><span>用户名</span><input name="username" value="${esc(S.loginUser)}" autocomplete="username" minlength="3" maxlength="32" required></label><label><span>密码</span><span class="pw-wrap"><input name="password" type="password" autocomplete="new-password" minlength="10" required><button type="button" class="pw-toggle" onclick="togglePw(this)" title="显示密码" aria-label="显示密码">${svgIcon("eye")}</button></span></label><button class="primary full">完成初始化</button></form>`;
       $("initForm").onsubmit = submitInit;
       return;
     }
@@ -349,23 +1162,37 @@
     $("loginForm").onsubmit = submitLogin;
   };
 
-  // Wrap logout to also reset managingUser & admin state
+  // Wrap logout to clear ALL identity-scoped management perspective, tab session storage & URL!
   const _origLogout = window.logout;
   window.logout = async function logout() {
+    if (_navController) {
+      try {
+        _navController.abort();
+      } catch {}
+    }
+    _navSeq++;
     S.managingUser = null;
+    S.userId = "";
     S.adminUsers = [];
-  S.adminMasterKeyStatus = "ok";
-  S.resetKeyModal = null;
-  const _revealedKeys = new Map();
+    S.adminSearch = "";
+    S.adminMasterKeyStatus = "ok";
     S.userModal = null;
     S.keyRevealModal = null;
-    S.userDeleteModal = null;
     S.resetKeyModal = null;
+    S.userDeleteModal = null;
+    S.sortParam = "";
+    _lastOwnDriveFolder = "root";
+    _lastOwnImageFolder = "root";
+    _imageViewPinnedInTab = false;
     _revealedKeys.clear();
-    return _origLogout();
+    clearTabSessionState();
+    history.replaceState({}, "", "/");
+    const r = await _origLogout();
+    updatePageTitle();
+    return r;
   };
 
-  // Wrap drive() & imageHost() to inject quota widget, admin banner, and resumable recovery banner
+  // Wrap drive() & imageHost() to inject quota widget, admin banner, resumable recovery banner, and URL search sync
   const _origDrive = window.drive;
   window.drive = function drive() {
     _origDrive();
@@ -377,7 +1204,18 @@
     if (work && S.managingUser) {
       work.insertAdjacentHTML("afterbegin", managingBannerHtml());
     }
+    const searchEl = $("search");
+    if (searchEl) {
+      searchEl.oninput = (e) => {
+        S.search = e.target.value;
+        filterVisibleItems();
+        initSortables("drive");
+        clearTimeout(_searchUrlTimer);
+        _searchUrlTimer = setTimeout(() => syncUrl("replace"), 180);
+      };
+    }
     renderResumeBanners();
+    if (_refreshBusy) setRefreshButtonsBusy(true);
   };
 
   const _origImageHost = window.imageHost;
@@ -391,6 +1229,18 @@
     if (work && S.managingUser) {
       work.insertAdjacentHTML("afterbegin", managingBannerHtml());
     }
+    const searchEl = $("imageSearch");
+    if (searchEl) {
+      searchEl.oninput = (e) => {
+        S.search = e.target.value;
+        filterVisibleItems();
+        updateImageSelectionDom();
+        initSortables("image_host");
+        clearTimeout(_searchUrlTimer);
+        _searchUrlTimer = setTimeout(() => syncUrl("replace"), 180);
+      };
+    }
+    if (_refreshBusy) setRefreshButtonsBusy(true);
   };
 
   // Override render() to support S.view === "users"
@@ -446,7 +1296,7 @@
     if (!u) return;
     const text = buildAiPrompt(u);
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboard(text);
       toast(`已复制「${u.username}」的 AI 使用说明（不含完整密钥）`);
     } catch {
       toast("剪贴板写入失败，请手动复制", true);
@@ -455,7 +1305,7 @@
 
   window.copyPlainText = async function copyPlainText(text, okMsg) {
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboard(text);
       toast(okMsg);
     } catch {
       toast("剪贴板写入失败，请手动复制", true);
@@ -480,7 +1330,7 @@
 
   window.openCreateUserModal = function openCreateUserModal() {
     S.userModal = { mode: "create", username: "", note: "", quotaVal: "", quotaUnit: "GB", expiresDate: "", disabled: false, error: "" };
-    render();
+    renderPreservingScroll();
     focusWithoutScroll("umUsername");
   };
 
@@ -503,17 +1353,17 @@
       expDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     }
     S.userModal = { mode: "edit", id: u.id, role: u.role, username: u.username, note: u.note || "", quotaVal: qVal, quotaUnit: qUnit, expiresDate: expDate, disabled: u.disabled, error: "" };
-    render();
+    renderPreservingScroll();
   };
 
   window.closeUserModal = function closeUserModal() {
     S.userModal = null;
-    render();
+    renderPreservingScroll();
   };
 
   window.closeKeyRevealModal = function closeKeyRevealModal() {
     S.keyRevealModal = null;
-    render();
+    renderPreservingScroll();
   };
 
   window.submitUserModal = async function submitUserModal(e) {
@@ -534,7 +1384,7 @@
       const num = Number(qRaw);
       if (!Number.isFinite(num) || num < 0) {
         S.userModal.error = "空间限制必须是非负数字";
-        render();
+        renderPreservingScroll();
         return;
       }
       quotaBytes = Math.round(num * (qUnit === "GB" ? 1024 ** 3 : 1024 ** 2));
@@ -545,7 +1395,7 @@
       const ms = Date.parse(`${expRaw}T23:59:59`);
       if (!Number.isFinite(ms)) {
         S.userModal.error = "有效期日期格式无效";
-        render();
+        renderPreservingScroll();
         return;
       }
       expiresAt = Math.floor(ms / 1000);
@@ -561,7 +1411,7 @@
         S.userModal = null;
         S.keyRevealModal = { title: "用户创建成功", user: res.user, apiKey: res.apiKey };
         toast(`已创建用户「${res.user.username}」`);
-        await refreshUsers();
+        await refreshUsers({ urlMode: "none", preserveFocus: true });
       } else {
         await api(`/api/admin/users/${enc(m.id)}`, {
           method: "PATCH",
@@ -569,7 +1419,7 @@
         });
         S.userModal = null;
         toast("用户信息已更新");
-        await refreshUsers();
+        await refreshUsers({ urlMode: "none", preserveFocus: true });
       }
     } catch (err) {
       S.userModal.error = err.message || "保存失败";
@@ -579,7 +1429,7 @@
       S.userModal.quotaUnit = qUnit;
       S.userModal.expiresDate = expRaw;
       S.userModal.disabled = disabled;
-      render();
+      renderPreservingScroll();
     }
   };
 
@@ -590,13 +1440,13 @@
   window.toggleRevealUserKey = async function toggleRevealUserKey(userId) {
     if (_revealedKeys.has(userId)) {
       _revealedKeys.delete(userId);
-      render();
+      renderPreservingScroll();
       return;
     }
     try {
       const data = await fetchUserKeyOnDemand(userId);
       _revealedKeys.set(userId, data.apiKey);
-      render();
+      renderPreservingScroll();
     } catch (err) {
       toast(err.message || "读取密钥失败", true);
     }
@@ -638,12 +1488,12 @@
     const u = S.adminUsers.find((x) => x.id === userId);
     if (!u) return;
     S.resetKeyModal = { id: u.id, username: u.username, busy: false, error: "" };
-    render();
+    renderPreservingScroll();
   };
 
   window.closeResetKeyModal = function closeResetKeyModal() {
     S.resetKeyModal = null;
-    render();
+    renderPreservingScroll();
   };
 
   window.confirmResetUserKey = async function confirmResetUserKey() {
@@ -651,22 +1501,21 @@
     if (!m || m.busy) return;
     m.busy = true;
     m.error = "";
-    render();
+    renderPreservingScroll();
     try {
       const res = await api(`/api/admin/users/${enc(m.id)}/reset-key`, { method: "POST", body: "{}" });
       _revealedKeys.delete(m.id);
       S.resetKeyModal = null;
       S.keyRevealModal = { title: "密钥已重置（旧密钥与旧会话已立即失效）", user: res.user, apiKey: res.apiKey };
       toast(`已重置「${m.username}」的访问密钥`);
-      await refreshUsers();
+      await refreshUsers({ urlMode: "none", preserveFocus: true });
     } catch (err) {
       m.busy = false;
       m.error = err.message || "重置失败";
-      render();
+      renderPreservingScroll();
     }
   };
 
-  // Backwards-compatible alias opening the secondary confirmation modal
   window.resetUserKey = function resetUserKey(userId) {
     openResetKeyModal(userId);
   };
@@ -675,7 +1524,7 @@
     try {
       await api(`/api/admin/users/${enc(userId)}`, { method: "PATCH", body: JSON.stringify({ disabled: nextDisabled }) });
       toast(nextDisabled ? "已禁用该用户（会话与公开分享已停止）" : "已重新启用该用户");
-      await refreshUsers();
+      await refreshUsers({ urlMode: "none", preserveFocus: true });
     } catch (err) {
       toast(err.message || "状态更新失败", true);
     }
@@ -685,7 +1534,7 @@
     try {
       const preview = await api(`/api/admin/users/${enc(userId)}/delete-preview`);
       S.userDeleteModal = { ...preview, confirmed: !preview.requiresConfirm, error: "" };
-      render();
+      renderPreservingScroll();
     } catch (err) {
       toast(err.message || "读取用户信息失败", true);
     }
@@ -693,7 +1542,7 @@
 
   window.closeDeleteUserModal = function closeDeleteUserModal() {
     S.userDeleteModal = null;
-    render();
+    renderPreservingScroll();
   };
 
   window.confirmDeleteUser = async function confirmDeleteUser() {
@@ -701,17 +1550,18 @@
     if (!m) return;
     if (m.requiresConfirm && !$("udConfirmCheck")?.checked) {
       S.userDeleteModal.error = "请先勾选确认删除该用户的全部文件与目录";
-      render();
+      renderPreservingScroll();
       return;
     }
     try {
       await api(`/api/admin/users/${enc(m.id)}?confirm=1`, { method: "DELETE", body: JSON.stringify({ confirmDeleteData: true }) });
+      _revealedKeys.delete(m.id);
       S.userDeleteModal = null;
       toast(`已删除用户「${m.username}」及其数据`);
-      await refreshUsers();
+      await refreshUsers({ urlMode: "none", preserveFocus: true });
     } catch (err) {
       S.userDeleteModal.error = err.message || "删除失败";
-      render();
+      renderPreservingScroll();
     }
   };
 
@@ -821,9 +1671,13 @@
     const diskPill = disk
       ? `<span class="disk-pill">服务器可上传余量：${fmtSize(disk.diskAvailableForUploadBytes)}（已安全预留 ${fmtSize(disk.diskSafetyReserveBytes)}）</span>`
       : "";
-    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("users")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>用户管理</h1><p class="muted">共 ${S.adminUsers.length} 个账户 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" onclick="refreshUsers()" title="刷新" aria-label="刷新">${svgIcon("refresh")}</button><button type="button" class="primary" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button></div></header>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<section class="users-toolbar"><button type="button" class="primary mobile-create-user" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button><input id="userSearchInput" class="search" placeholder="搜索用户名、备注或密钥前缀..." value="${esc(S.adminSearch)}">${diskPill}</section><div class="users-table-wrap"><table class="users-table"><thead><tr><th>用户与备注</th><th>文件数</th><th>已用 / 配额</th><th>创建与最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>${S.adminUsers.map(userRowHtml).join("")}</tbody></table></div><div class="users-cards">${S.adminUsers.map(userCardHtml).join("")}</div></section>${userModalHtml()}${keyRevealModalHtml()}${resetKeyModalHtml()}${userDeleteModalHtml()}<div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
+    const mkWarn =
+      S.adminMasterKeyStatus === "missing" || S.adminMasterKeyStatus === "invalid"
+        ? `<div class="mk-warn-banner" role="alert">检测到加密主密钥缺失或异常：现有普通用户 API 摘要认证仍可正常使用，但管理员查看/复制/新建/重置密钥已暂停，请先从受限备份恢复服务器主密钥。</div>`
+        : "";
+    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("users")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>用户管理</h1><p class="muted">共 ${S.adminUsers.length} 个账户 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" data-refresh-btn="1" onclick="localRefresh()" title="刷新用户列表" aria-label="刷新用户列表">${svgIcon("refresh")}</button><button type="button" class="primary" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button></div></header>${mkWarn}${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<section class="users-toolbar"><button type="button" class="primary mobile-create-user" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button><input id="userSearchInput" class="search" placeholder="搜索用户名、备注或密钥前缀..." value="${esc(S.adminSearch)}">${diskPill}</section><div class="users-table-wrap"><table class="users-table"><thead><tr><th>用户与备注</th><th>文件数</th><th>已用 / 配额</th><th>创建与最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>${S.adminUsers.map(userRowHtml).join("")}</tbody></table></div><div class="users-cards">${S.adminUsers.map(userCardHtml).join("")}</div></section>${userModalHtml()}${keyRevealModalHtml()}${resetKeyModalHtml()}${userDeleteModalHtml()}<div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
     app.insertAdjacentHTML("afterbegin", drawerHtml("users"));
-    document.querySelector(".work>header").insertAdjacentHTML("afterend", mobileHeader("用户管理", `共 ${S.adminUsers.length} 个账户`, "refreshUsers()", "users"));
+    document.querySelector(".work>header").insertAdjacentHTML("afterend", mobileHeader("用户管理", `共 ${S.adminUsers.length} 个账户`, "localRefresh()", "users"));
 
     const searchEl = $("userSearchInput");
     if (searchEl) {
@@ -831,18 +1685,27 @@
       searchEl.oninput = (e) => {
         S.adminSearch = e.target.value;
         clearTimeout(timer);
-        timer = setTimeout(() => refreshUsers(), 200);
+        timer = setTimeout(() => window.refreshUsers({ urlMode: "replace", preserveFocus: true }), 220);
       };
     }
     const form = $("userFormModal");
     if (form) form.onsubmit = submitUserModal;
+    document.onkeydown = (e) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector(".mobile-drawer.open")) return closeDrawer();
+      if (S.resetKeyModal) closeResetKeyModal();
+      else if (S.userDeleteModal) closeDeleteUserModal();
+      else if (S.keyRevealModal) closeKeyRevealModal();
+      else if (S.userModal) closeUserModal();
+    };
+    if (_refreshBusy) setRefreshButtonsBusy(true);
   }
 
-  // === BROWSER RESUMABLE CHUNKED UPLOAD ENGINE ===
-  const _origEnqueueFiles = window.enqueueFiles;
+  // === BROWSER RESUMABLE CHUNKED UPLOAD ENGINE (TARGET-USER PINNED) ===
   window.enqueueFiles = function enqueueFiles(files, kind) {
     const targetFolderId = kind === "imageHost" ? S.imageFolder : S.folder;
-    const targetUserId = S.managingUser && S.role === "admin" ? S.managingUser.id : null;
+    const targetUserId = currentTargetUserId();
+    const targetUsername = targetUserId && S.managingUser ? S.managingUser.username : "";
     const batch = { policy: null };
     [...files].forEach((file) => {
       const t = {
@@ -852,6 +1715,7 @@
         folderId: targetFolderId,
         targetFolderId,
         targetUserId,
+        targetUsername,
         kind: kind || "drive",
         status: "queued",
         progress: 0,
@@ -903,9 +1767,7 @@
     if (t._xhr) t._xhr.abort();
     if (t.uploadId) {
       try {
-        const hdrs = {};
-        if (t.targetUserId) hdrs["X-Target-User"] = t.targetUserId;
-        await api(`/api/drive/uploads/${enc(t.uploadId)}`, { method: "DELETE", headers: hdrs });
+        await api(`/api/drive/uploads/${enc(t.uploadId)}`, { method: "DELETE", targetUserId: t.targetUserId || null });
       } catch {}
       removeResumableEntry(t.uploadId);
     }
@@ -916,11 +1778,9 @@
   };
 
   async function runChunkedUpload(t) {
-    const hdrs = {};
-    if (t.targetUserId) hdrs["X-Target-User"] = t.targetUserId;
     const chunkSize = getChunkSize();
+    const tUid = t.targetUserId || null;
 
-    // 1. Create or resume server upload session
     if (!t.uploadId) {
       const fp = `${t.name}|${t.size}|${t.file.lastModified}|${t.folderId}`;
       let policy = t.batch?.policy || "cancel";
@@ -928,7 +1788,7 @@
       try {
         res = await api("/api/drive/uploads", {
           method: "POST",
-          headers: hdrs,
+          targetUserId: tUid,
           body: JSON.stringify({
             name: t.name,
             folderId: t.folderId,
@@ -955,10 +1815,9 @@
             updateUploadDom();
             return;
           }
-          policy = "rename";
           res = await api("/api/drive/uploads", {
             method: "POST",
-            headers: hdrs,
+            targetUserId: tUid,
             body: JSON.stringify({
               name: t.name,
               folderId: t.folderId,
@@ -978,14 +1837,16 @@
       t.chunkSize = res.upload.chunkSize || chunkSize;
       saveResumableEntry({
         uploadId: t.uploadId,
+        accountUserId: S.userId,
         name: t.name,
         totalSize: t.size,
         folderId: t.folderId,
-        targetUserId: t.targetUserId,
+        targetUserId: tUid,
+        targetUsername: t.targetUsername || "",
         offset: t.offset,
       });
     } else {
-      const cur = await api(`/api/drive/uploads/${enc(t.uploadId)}`, { headers: hdrs });
+      const cur = await api(`/api/drive/uploads/${enc(t.uploadId)}`, { targetUserId: tUid });
       t.offset = cur.upload.offset || 0;
       t.chunkSize = cur.upload.chunkSize || chunkSize;
     }
@@ -1010,8 +1871,8 @@
           "Content-Type": "application/offset+octet-stream",
           "Upload-Offset": String(t.offset),
           "X-CSRF-Token": getCsrfToken(),
-          ...hdrs,
         };
+        if (tUid) patchHdrs["X-Target-User"] = tUid;
         const r = await fetch(`/api/drive/uploads/${enc(t.uploadId)}`, {
           method: "PATCH",
           headers: patchHdrs,
@@ -1041,10 +1902,12 @@
         t.progress = t.size > 0 ? Math.min(99, Math.round((t.offset / t.size) * 100)) : 99;
         saveResumableEntry({
           uploadId: t.uploadId,
+          accountUserId: S.userId,
           name: t.name,
           totalSize: t.size,
           folderId: t.folderId,
-          targetUserId: t.targetUserId,
+          targetUserId: tUid,
+          targetUsername: t.targetUsername || "",
           offset: t.offset,
         });
         updateUploadDom();
@@ -1068,10 +1931,9 @@
       }
     }
 
-    // Complete & commit
     const done = await api(`/api/drive/uploads/${enc(t.uploadId)}/complete`, {
       method: "POST",
-      headers: hdrs,
+      targetUserId: tUid,
       body: JSON.stringify({ conflictPolicy: t.batch?.policy || "rename" }),
     });
     removeResumableEntry(t.uploadId);
@@ -1115,6 +1977,7 @@
         : t.status === "done"
         ? "上传完成"
         : `上传中 ${t.progress}%`;
+    const userPill = t.targetUsername ? `<span class="task-user-pill" title="目标用户：${esc(t.targetUsername)}">${esc(t.targetUsername)}</span>` : "";
     const ctrls =
       t.resumable && (t.status === "uploading" || t.status === "paused")
         ? `<span class="task-controls">${
@@ -1127,15 +1990,18 @@
       t.resumable && (t.status === "uploading" || t.status === "paused")
         ? `<div class="task-meta"><span>${fmtSize(t.offset || 0)} / ${fmtSize(t.size || 0)}</span><span>${t.status === "uploading" && t.speedBps ? `${fmtSize(t.speedBps)}/s · 预计剩余 ${t.etaSec}s` : "已保留断点"}</span></div>`
         : "";
-    return `<article class="task" data-upload-id="${esc(t.uploadId || "")}"><div class="task-head"><span class="task-name">${svgIcon(t.status === "done" ? "check" : t.status === "failed" ? "x" : "uploadCloud")}<b title="${esc(t.name)}">${esc(t.name)}</b></span><div class="task-tail"><span class="task-status ${t.status}">${status}</span>${ctrls}</div></div>${t.status === "uploading" || t.status === "paused" ? `<div class="bar"><i style="width:${t.progress}%"></i></div>${meta}` : ""}</article>`;
+    return `<article class="task" data-upload-id="${esc(t.uploadId || "")}"><div class="task-head"><span class="task-name">${svgIcon(t.status === "done" ? "check" : t.status === "failed" ? "x" : "uploadCloud")}${userPill}<b title="${esc(t.name)}">${esc(t.name)}</b></span><div class="task-tail"><span class="task-status ${t.status}">${status}</span>${ctrls}</div></div>${t.status === "uploading" || t.status === "paused" ? `<div class="bar"><i style="width:${t.progress}%"></i></div>${meta}` : ""}</article>`;
   };
 
-  // Recovery banner after page refresh for unfinished resumable uploads
+  // Recovery banner after page refresh for unfinished resumable uploads (strictly scoped to current account + target user!)
   function renderResumeBanners() {
     const container = $("driveUploads");
     if (!container) return;
     const activeIds = new Set(S.uploads.map((x) => x.uploadId).filter(Boolean));
-    const saved = loadSavedResumable().filter((x) => !activeIds.has(x.uploadId));
+    const curTarget = currentTargetUserId();
+    const saved = loadSavedResumable().filter(
+      (x) => !activeIds.has(x.uploadId) && (!x.accountUserId || x.accountUserId === S.userId) && (x.targetUserId || null) === curTarget
+    );
     document.querySelectorAll(".resume-banner").forEach((n) => n.remove());
     if (!saved.length) return;
     saved.forEach((entry) => {
@@ -1160,6 +2026,7 @@
       folderId: saved.folderId,
       targetFolderId: saved.folderId,
       targetUserId: saved.targetUserId || null,
+      targetUsername: saved.targetUsername || "",
       kind: "drive",
       status: "queued",
       progress: saved.totalSize > 0 ? Math.round(((saved.offset || 0) / saved.totalSize) * 100) : 0,
@@ -1182,8 +2049,9 @@
   };
 
   window.discardSavedResume = async function discardSavedResume(uploadId) {
+    const saved = loadSavedResumable().find((x) => x.uploadId === uploadId);
     try {
-      await api(`/api/drive/uploads/${enc(uploadId)}`, { method: "DELETE" });
+      await api(`/api/drive/uploads/${enc(uploadId)}`, { method: "DELETE", targetUserId: saved?.targetUserId || null });
     } catch {}
     removeResumableEntry(uploadId);
     renderResumeBanners();
@@ -1193,12 +2061,10 @@
   // Guard refreshUploadedTarget against cross-user switches & refresh quota bar
   const _origRefreshUploadedTarget = window.refreshUploadedTarget;
   window.refreshUploadedTarget = async function refreshUploadedTarget(t) {
-    const curTarget = S.managingUser && S.role === "admin" ? S.managingUser.id : null;
+    const curTarget = currentTargetUserId();
     if ((t.targetUserId || null) !== curTarget) return;
     await _origRefreshUploadedTarget(t);
-    const aside = document.querySelector("aside");
-    const oldQ = aside?.querySelector(".quota-box");
-    if (oldQ) oldQ.outerHTML = quotaWidgetHtml();
+    refreshQuotaWidgetDom();
   };
 
   // Start application after all v2.1 overrides are registered!
