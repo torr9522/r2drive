@@ -142,8 +142,8 @@
 
   // Quota summary widget for sidebar & drawer
   function quotaWidgetHtml() {
-    const used = S.managingUser ? (S.stats?.usedBytes ?? S.stats?.totalBytes ?? 0) : (S.stats?.usedBytes ?? S.usedBytes ?? 0);
-    const quota = S.managingUser ? S.stats?.quotaBytes : (S.stats?.quotaBytes !== undefined ? S.stats.quotaBytes : S.quotaBytes);
+    const used = S.managingUser ? (S.stats?.usedBytes ?? S.stats?.totalBytes ?? 0) : (S.view === "users" ? (S.usedBytes ?? 0) : (S.stats?.usedBytes ?? S.usedBytes ?? 0));
+    const quota = S.managingUser ? S.stats?.quotaBytes : (S.view === "users" ? S.quotaBytes : (S.stats?.quotaBytes !== undefined ? S.stats.quotaBytes : S.quotaBytes));
     const label = S.managingUser ? `${esc(S.managingUser.username)} 空间` : "我的空间";
     if (quota == null) {
       return `<div class="quota-box"><div class="quota-head"><span>${label}</span><span>${fmtSize(used)}</span></div><small>空间配额：不限</small></div>`;
@@ -216,6 +216,11 @@
       const data = await api(`/api/admin/users${q}`);
       S.adminUsers = data.users || [];
       S.adminDisk = data.disk || null;
+      const selfRow = S.adminUsers.find((u) => (S.userId && u.id === S.userId) || u.role === "admin");
+      if (selfRow) {
+        S.usedBytes = selfRow.usedBytes ?? S.usedBytes;
+        S.quotaBytes = selfRow.quotaBytes ?? null;
+      }
       S.error = "";
     } catch (e) {
       S.error = e.message || "加载用户列表失败";
@@ -653,9 +658,15 @@
       <td>${expText}</td>
       <td>${statusBadgeHtml(u.status)}</td>
       <td><div class="user-actions">
-        ${!isAdminRow ? `<button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','drive')" title="进入该用户网盘">${svgIcon("drive")}<span>网盘</span></button><button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','imageHost')" title="进入该用户图床">${svgIcon("image")}<span>图床</span></button><span class="act-sep"></span><button type="button" class="act-btn blue" onclick="copyAiPromptForUser('${id}')" title="复制 AI 使用说明（不含完整密钥）">${svgIcon("terminal")}<span>AI说明</span></button><span class="act-sep"></span><button type="button" class="act-btn" onclick="openEditUserModal('${id}')" title="编辑用户">${svgIcon("rename")}</button><button type="button" class="act-btn" onclick="resetUserKey('${id}')" title="重置密钥">${svgIcon("key")}</button><button type="button" class="act-btn" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})" title="${u.disabled ? "启用用户" : "禁用用户"}">${u.disabled ? "启用" : "禁用"}</button><span class="act-sep"></span><button type="button" class="act-btn danger" onclick="openDeleteUserModal('${id}')" title="删除用户">${svgIcon("delete")}</button>` : `<button type="button" class="act-btn" onclick="goDrive()">进入我的网盘</button>`}
+        ${!isAdminRow ? `<button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','drive')" title="进入该用户网盘">${svgIcon("drive")}<span>网盘</span></button><button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','imageHost')" title="进入该用户图床">${svgIcon("image")}<span>图床</span></button><span class="act-sep"></span><button type="button" class="act-btn blue" onclick="copyAiPromptForUser('${id}')" title="复制 AI 使用说明（不含完整密钥）">${svgIcon("terminal")}<span>AI说明</span></button><span class="act-sep"></span><button type="button" class="act-btn icon-only" onclick="openEditUserModal('${id}')" title="编辑用户" aria-label="编辑用户">${svgIcon("rename")}</button><button type="button" class="act-btn icon-only" onclick="resetUserKey('${id}')" title="重置密钥" aria-label="重置密钥">${svgIcon("key")}</button><button type="button" class="act-btn" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})" title="${u.disabled ? "启用用户" : "禁用用户"}">${u.disabled ? "启用" : "禁用"}</button><span class="act-sep"></span><button type="button" class="act-btn icon-only danger" onclick="openDeleteUserModal('${id}')" title="删除用户" aria-label="删除用户">${svgIcon("delete")}</button>` : `<button type="button" class="act-btn" onclick="goDrive()">进入我的网盘</button>`}
       </div></td>
     </tr>`;
+  }
+
+  function fmtShortDate(v) {
+    const d = new Date(v * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
   function userCardHtml(u) {
@@ -672,7 +683,7 @@
         <span>文件：${u.fileCount} 个</span>
         <span>空间：${fmtSize(u.usedBytes)} / ${quotaText}</span>
         <span>有效期：${expText}</span>
-        <span>最近：${u.lastUsedAt ? fmtDate(u.lastUsedAt).slice(5, 16) : "未使用"}</span>
+        <span>最近：${u.lastUsedAt ? fmtShortDate(u.lastUsedAt) : "未使用"}</span>
       </div>
       ${!isAdminRow ? `<div class="user-card-actions">
         <button type="button" class="blue" onclick="enterManagedUser('${id}','drive')">进入网盘</button>
@@ -691,7 +702,7 @@
     const diskPill = disk
       ? `<span class="disk-pill">服务器可上传余量：${fmtSize(disk.diskAvailableForUploadBytes)}（已安全预留 ${fmtSize(disk.diskSafetyReserveBytes)}）</span>`
       : "";
-    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("users")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>用户管理</h1><p class="muted">共 ${S.adminUsers.length} 个账户 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" onclick="refreshUsers()" title="刷新" aria-label="刷新">${svgIcon("refresh")}</button><button type="button" class="primary" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button></div></header>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<section class="users-toolbar"><input id="userSearchInput" class="search" placeholder="搜索用户名、备注或密钥前缀..." value="${esc(S.adminSearch)}">${diskPill}</section><div class="users-table-wrap"><table class="users-table"><thead><tr><th>用户与备注</th><th>文件数</th><th>已用 / 配额</th><th>创建与最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>${S.adminUsers.map(userRowHtml).join("")}</tbody></table></div><div class="users-cards">${S.adminUsers.map(userCardHtml).join("")}</div></section>${userModalHtml()}${keyRevealModalHtml()}${userDeleteModalHtml()}<div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
+    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("users")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>用户管理</h1><p class="muted">共 ${S.adminUsers.length} 个账户 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" onclick="refreshUsers()" title="刷新" aria-label="刷新">${svgIcon("refresh")}</button><button type="button" class="primary" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button></div></header>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<section class="users-toolbar"><button type="button" class="primary mobile-create-user" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button><input id="userSearchInput" class="search" placeholder="搜索用户名、备注或密钥前缀..." value="${esc(S.adminSearch)}">${diskPill}</section><div class="users-table-wrap"><table class="users-table"><thead><tr><th>用户与备注</th><th>文件数</th><th>已用 / 配额</th><th>创建与最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>${S.adminUsers.map(userRowHtml).join("")}</tbody></table></div><div class="users-cards">${S.adminUsers.map(userCardHtml).join("")}</div></section>${userModalHtml()}${keyRevealModalHtml()}${userDeleteModalHtml()}<div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
     app.insertAdjacentHTML("afterbegin", drawerHtml("users"));
     document.querySelector(".work>header").insertAdjacentHTML("afterend", mobileHeader("用户管理", `共 ${S.adminUsers.length} 个账户`, "refreshUsers()", "users"));
 
