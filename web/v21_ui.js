@@ -184,18 +184,22 @@
 
   // Override goDrive / goImageHost so admin sidebar navigation ALWAYS returns to own space
   window.goDrive = function goDrive() {
-    S.managingUser = null;
+    if (S.managingUser) {
+      S.managingUser = null;
+      S.folder = "root";
+    }
     S.view = "drive";
-    S.folder = "root";
     S.search = "";
     S.error = "";
     clearAllSelections();
     refresh();
   };
   window.goImageHost = function goImageHost() {
-    S.managingUser = null;
+    if (S.managingUser) {
+      S.managingUser = null;
+      S.imageFolder = "root";
+    }
     S.view = "imageHost";
-    S.imageFolder = "root";
     S.search = "";
     S.error = "";
     clearAllSelections();
