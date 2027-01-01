@@ -34,3 +34,6 @@
 - 成熟产品与协议调研记录：[docs/RESEARCH_V2_1.md](RESEARCH_V2_1.md)
 
 - [ADR-0023：登录密钥与分享生命周期解耦、公网大文件传输优化及备份加固](decisions/ADR-0023-key-share-lifecycle-and-public-transfer-hardening.md)
+
+- [ADR-0024：普通用户访问密钥 AES-256-GCM 加密保存与独立主密钥隔离](decisions/ADR-0024-encrypted-viewable-user-api-keys.md)
+- [ADR-0025：基于 History API 的 URL 状态同步、多标签页隔离与局部刷新机制](decisions/ADR-0025-history-api-state-routing-and-multitab-isolation.md)

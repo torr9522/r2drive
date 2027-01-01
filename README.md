@@ -71,3 +71,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/instal
 ### v2.1.0-rc.2 专项加固说明
 
 - 在 `v2.1.0-rc.1` 基础上，完成登录密钥与公开分享生命周期解耦（见 [ADR-0023](docs/decisions/ADR-0023-key-share-lifecycle-and-public-transfer-hardening.md)）、`client/dxwp.py` HTTP/1.1 Keep-Alive 与 `--skip-existing`/`rename`/`mv`/`share`/`cancel` 补齐、备份恢复会话清理与 `SIGTERM` 防泄漏加固、真实公网 1 GiB 三端传输与断点续传验收，以及 23/23 单元回归 + 7/7 Playwright 回归全部入库通过。
+
+### v2.1.0-rc.3 可查看密钥与全站状态路由增强
+
+- 在 `v2.1.0-rc.2` 基础上，完成两项面向私人网盘真实使用场景的核心增强：
+  1. **普通用户密钥随时查看与复制**（Schema v6 + AES-256-GCM 独立 `0600` 主密钥加密 + `复制密钥` / `复制完整配置（含密钥）` / `复制 AI 使用说明` 分离 + 二次确认重置 + `dxwp_backup.py export-master-key` / `restore --master-key-file` 灾备隔离，见 [ADR-0024](docs/decisions/ADR-0024-encrypted-viewable-user-api-keys.md)）。
+  2. **全站 History API 路由状态保持、多标签页隔离与局部刷新**（F5/前进后退保持当前用户、目录、搜索与视图模式；4 标签页同时管理不同用户互不污染；网盘/图床工具栏新增 SVG 局部刷新按钮；`_navSeq + AbortController` 防旧响应覆盖；完善目录/用户删除及会话失效回退；CLI 新增 `--rate-limit` 限速选项，见 [ADR-0025](docs/decisions/ADR-0025-history-api-state-routing-and-multitab-isolation.md)）。
+- 当前状态：已在本地开发分支 `codex/dx-wp-v2.1.0-rc3-viewable-keys`（冻结分支 `freeze/dx-wp-v2.1.0-rc3-accepted`）完成 25/25 单元与集成测试及真实 Windows Google Chrome 全量验收，暂未推送 GitHub 或发布正式 Tag。

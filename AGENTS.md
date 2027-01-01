@@ -114,3 +114,10 @@ python3 -m venv .venv
 - 登录密钥与公开分享生命周期解耦（ADR-0023）：重置密钥仅吊销旧密钥与旧会话，保持原有公开分享链接、Token 与统计不变；禁用/到期暂停公开分享访问且不破坏 Token，重新启用或延期后可恢复（显式取消的分享永不复活，旧会话永不复活）；删除用户彻底吊销并清理全部数据。
 - 分片上传仅允许单 `.part` 顺序偏移量写入（1× 磁盘占用），受用户配额和全局磁盘安全预留双重约束。
 - 备份工具 `tools/dxwp_backup.py` 保持严格手动触发，禁止安装 cron 或 systemd timer。
+
+### v2.1.0-rc.3 新增硬性契约
+
+- 本地最新冻结候选分支为 `freeze/dx-wp-v2.1.0-rc3-accepted`（研发分支 `codex/dx-wp-v2.1.0-rc3-viewable-keys`，数据库升级至 `schema_migrations` v6，暂未推送 GitHub 或发布 `v2.1.0` 正式 Tag）。
+- `users` 表新增 `api_key_encrypted` / `api_key_key_id`，使用独立主密钥文件（`<data_dir>/secrets/master.key`，权限 `0600`）以 AES-256-GCM 加密；严禁将主密钥写入源码、Git 或普通数据归档包，严禁在主密钥缺失时静默生成新主密钥覆盖旧数据。
+- 普通 API 认证继续走 `api_key_hash` 摘要校验，`/api/admin/users` 列表接口严禁返回明文密钥；仅管理员可通过 `GET /api/admin/users/<id>/key`（`Cache-Control: no-store`）按需读取。
+- 导航状态单一真相源为标签页独立 URL（History API），严禁将 `managingUser` 或当前目录写入全局共享 `localStorage`，严禁在 URL 中携带任何密钥/密码/Token。

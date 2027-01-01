@@ -148,3 +148,11 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
   2. **API/CLI 完备化与公网 Keep-Alive 优化（`d1208a1`）**：`client/dxwp.py` 升级为持久 HTTP/1.1 Keep-Alive（1 GiB 128 分片仅 1 条 TLS 连接），补齐 `--skip-existing`、`rename`/`mv`/`share`/`cancel` 与 `/api/v1/folders/{id}/share`。
   3. **备份可靠性加固与 18 场景验收（`67d0f62`、`41e4e47`）**：恢复清空 `sessions`、增加 `SIGTERM` 清理、root 锁属主镜像与只读目录拦截；通过 A–R 全部 18 场景与 3 种压缩模式资源对比。
   4. **历史回归全部入库与实机验收（`ee9e753`）**：归档现代化改造后的 `tests/round2_acceptance.mjs` 与 `tests/human_click_audit.mjs`，跑通 23/23 Python 回归、7/7 Playwright 回归（含 Firefox/WebKit）、真实公网 1 GiB 三端传输（三端 SHA-256 一致）、真实公网 30%/70%/服务重启/Chrome 断点续传，以及 `systemd-run` 1 vCPU / `MemoryHigh=384M` / `MemoryMax=512M` cgroup/PSI 复核。
+
+## 第六阶段：v2.1.0-rc.3 可查看密钥与全站状态路由体验重构（2027-01-01，本地候选冻结）
+
+- 基于冻结分支 `freeze/dx-wp-v2.1.0-rc2-accepted`（`aa749f28022b8d94440836fded667f8a5b74308e`）拉出研发分支 `codex/dx-wp-v2.1.0-rc3-viewable-keys`，未触碰 GitHub 与任何生产服务器。
+- 完成两项核心能力升级并同步全站合理性审计修复：
+  1. **普通用户密钥随时查看与复制**：Schema v6 + `dxwp/keystore.py` AES-256-GCM 独立 `0600` 主密钥加密 + 按需受保护 `/key` 与 `/backfill-key` 接口 + 桌面/移动端掩码密钥条、查看/隐藏、一键复制密钥、复制完整配置（含密钥）与 AI 使用说明分离、重置二次确认弹窗 + `dxwp_backup.py export-master-key` / `restore --master-key-file` 灾备隔离。
+  2. **全站刷新状态保持与多标签页隔离**：基于 History API 建立无敏感信息 URL 路由，全面修复管理员跨用户 F5 跳回自己网盘的缺陷；新增网盘/图床工具栏 SVG 局部刷新按钮、`_navSeq + AbortController` 防旧响应覆盖、4 标签页并发隔离、全场景异常回退（删除目录/重命名/禁用用户/删除用户/越权/会话失效/断网）与 CLI `--rate-limit` 限速选项。
+- 验收结论：25/25 Python 单元与集成测试通过；Windows 真实可见 Chrome 完成 22 项密钥验收 + 15 类刷新/前进后退/4 标签页/异常回退/188 CLI 异步上传刷新下载 SHA-256 全链路验收（0 页面错误，桌面 1366/1440/1920 与移动 375/390/430 全部 0 溢出，5 张脱敏截图人工视觉复核通过）；`192` 测试机只读巡检 `totalIssues=0`，完整保留原有 `r2testadmin`、`demo-ai` 与全部已有文件。

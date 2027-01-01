@@ -140,3 +140,19 @@ node tests/dx_wp_design_acceptance.mjs
 - **Python 单元与集成回归**：**23/23 PASS**（`test_app.py` 16 + `test_v21_multiuser_ai.py` 4 + `test_v21_rc2_hardening.py` 3）。
 - **已入库 Playwright 回归（独立测试机实测）**：**7/7 PASS**（`browser_acceptance.mjs`、`file_management_acceptance.mjs`、`ui_regression_acceptance.mjs`、`dx_wp_design_acceptance.mjs` 含 Firefox/WebKit、`round4_hardening_acceptance.mjs`、`round2_acceptance.mjs`、`human_click_audit.mjs` S1–S10，全部 `pageErrors=0`）。注：`round3_dxwp_acceptance.mjs` 已完全合并入 `dx_wp_design_acceptance.mjs`。
 - **物理手机真机**：`NOT_TESTED_NO_DEVICE`。
+
+## v2.1.0-rc.3 验收矩阵
+
+1. **Python 单元与集成测试（25/25 全部通过）**：
+   - 覆盖原 23 项历史测试 + 新增 `tests/test_v21_rc3_viewable_keys.py`（AES-256-GCM 加密落库、`0600`/`0700` 主密钥权限、普通用户 403、列表无明文、`no-store` 响应头、服务重启持久化、上传不中断、历史摘要用户 409 与精确补录、主密钥缺失 503 防覆盖且 API 认证不中断、`export-master-key` + `restore --master-key-file`、单用户接口与 SPA 深链接 HTML 返回、`FOLDER_NOT_FOUND`/`USER_NOT_FOUND` 错误码）。
+2. **真实 Windows Google Chrome 22 项密钥验收（`pageErrors=0`，6 分辨率 0 溢出）**：
+   - 新建用户 → 连续 5 次复制（含关闭弹窗、切换视图、F5 刷新、退出重登、192 重启 `r2-drive` 服务后）完全一致，且 `localStorage` 无明文密钥残留。
+   - 在线查看/隐藏、复制完整配置与复制 AI 使用说明分离、188 CLI 直接使用复制配置完成 10 MiB 分片上传/下载与双向 SHA-256 一致、复制操作不中断进行中分片上传。
+   - 二次确认重置密钥（旧密钥 401、新密钥可重复复制、历史公开分享链接仍 200）、禁用/启用联动、普通用户越权 403。
+   - 192 实机导出独立主密钥（`/root/r2-drive-backups/dxwp-master-key-192.key`）并完成备份 + 隔离恢复校验（`verifiedEncryptedKeys=1`，只读审计 `totalIssues=0`）。
+   - `demo-ai` 历史用户核验：192 数据库中 `demo-ai` 已处于 `key_version=2`（前缀 `dxwp_sk_cU-xFp`），与本地旧 `dx-wp-test-user.env`（`key_version=1`，前缀 `dxwp_sk_SPoc`）不一致；服务端准确拒绝不匹配补录（`400 KEY_HASH_MISMATCH`），按规则保留原 `demo-ai` 未做自动重置，界面清晰展示「历史摘要密钥（暂不可查看，可补录或重置）」。
+3. **真实 Windows Google Chrome 刷新状态保持、前进后退、4 标签页隔离与 AI 异步上传验收（`pageErrors=0`，6 分辨率 0 溢出）**：
+   - 覆盖管理员网盘（根/一级/二级+搜索）、管理员图床（根列表模式/子目录图片模式）、用户管理（含搜索）、管理员跨用户 A（三级目录/图床子目录）、跨用户 B、普通用户密钥登录多级目录等 15 类真实 F5 刷新场景，全部精准保持 URL、目标用户、目录 ID 与面包屑。
+   - 原生浏览器后退/前进完整走通 `用户管理 → 用户A网盘 → 源码备份 → dx-wp → 2027-01-01` 双向链路，复制站内 URL 在新标签打开直达原位。
+   - 4 个并发独立标签页同时重载零污染；覆盖目录改名局部刷新更新面包屑、目录删除回退上级、用户禁用横幅徽章、用户删除回退 `/users`、普通用户访问 `/users` 拦截、密钥重置踢出会话、登出清空 URL 与标签存储。
+   - 真实跨服务器异步上传联调：188 CLI 使用 `AI-Refresh` 复制配置以 `--rate-limit 500K` 分片上传至 192 `/项目备份/dx-wp/刷新测试/`；上传期间管理员多次局部刷新与 F5 均停留在原用户原目录且未提前暴露未完成文件；上传完成后局部刷新立即出现；第二文件上传后 F5 两文件俱在；Windows Chrome 真实点击下载并校验本地 SHA-256 逐字节一致；删除后刷新文件清零且空间统计归零。

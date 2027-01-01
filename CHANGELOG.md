@@ -87,3 +87,26 @@
 
 ## [v1.9.0] - 2026-10-30
 - 新增分组手动排序（SortableJS 1.15.7 MIT）、网盘与图床通用单项/批量移动、同名冲突策略与循环防护。
+
+## [Unreleased - v2.1.0-rc.3] - 2027-01-01（本地候选验收，未发布）
+
+### Added
+- **可查看与随时复制普通用户访问密钥**（[ADR-0024](docs/decisions/ADR-0024-encrypted-viewable-user-api-keys.md)）：
+  - 新增 `dxwp/keystore.py`：基于 `cryptography` `AESGCM`（256-bit + 96-bit Nonce + AAD 绑定 `user_id` 与 `api_key_hash`）加密保存普通用户访问密钥，独立主密钥默认位于 `<data_dir>/secrets/master.key`（目录 `0700`、文件 `0600`），支持 `R2_DRIVE_MASTER_KEY_FILE` / `R2_DRIVE_MASTER_KEY` 并内建防静默覆盖保护。
+  - 数据库升级至 Schema v6（`users.api_key_encrypted`、`users.api_key_key_id`），完整兼容历史仅存摘要的用户且不自动重置。
+  - 新增管理员受保护接口：`GET /api/admin/users/<id>`（单用户元数据，不含明文密钥）、`GET /api/admin/users/<id>/key`（`no-store` 按需读取密钥与完整配置）、`POST /api/admin/users/<id>/backfill-key`（摘要精确比对后补录密文）。
+  - 用户管理界面新增默认掩码密钥条、inline「查看/隐藏」、一键「复制密钥」、一键「复制配置（含敏感密钥）」、与不含密钥的「AI说明」分离，以及独立的重置密钥二次确认弹窗 `#resetKeyModal`。
+  - `tools/dxwp_backup.py` 新增 `export-master-key` 与 `restore --master-key-file`，普通数据归档排除 `secrets/` 目录；`tools/dxwp_audit.py` 新增只读 `masterKey` 状态巡检段。
+- **全站 History API 状态保持、多标签页隔离与局部刷新**（[ADR-0025](docs/decisions/ADR-0025-history-api-state-routing-and-multitab-isolation.md)）：
+  - 引入干净无敏感信息的 SPA URL 路由（`/drive`、`/drive/folders/<id>`、`/images`、`/images/folders/<id>`、`/users`、`/users/<uid>/drive[/folders/<id>]`、`/users/<uid>/images[/folders/<id>]` 及 `?q=`、`&view=`），全面支持 F5 刷新保持当前用户/目录/搜索/视图模式、浏览器前进后退与复制链接新标签恢复。
+  - 4 个及以上标签页同时浏览管理员自己、用户 A、用户 B 与用户管理时彻底隔离，滚动位置保存在标签页级 `sessionStorage`。
+  - 网盘与图床工具栏新增统一 SVG 风格「刷新」按钮（`localRefresh()`），仅局部更新当前目录列表、统计、配额条与面包屑，保持滚动与上传任务并防止并发重复点击。
+  - 引入单调 `_navSeq` + `AbortController` 取消过期导航请求，杜绝旧响应覆盖新页面状态。
+  - `client/dxwp.py` 升级至 `2.1.0-rc.3`，为 `upload` / `resume` 新增 `--rate-limit` 可选限速参数。
+
+### Fixed
+- 修复前端 `api()` 未在异常对象上附加 `err.status` 与 `err.code` 的缺陷（同时修复分片上传 `409` 同名冲突检测与结构化异常回退）。
+- 修复 `v21_ui.js` 中 `_revealedKeys` 误声明在 `logout()` 作用域内及 `mk-warn-banner` 误置于 `initForm` 的缺陷。
+- 修复 `submitLogin` / `submitInit` 登录后未立即同步 `S.userId` 与配额信息的缺陷，并确保切换不同身份登录不继承上一身份的私有 URL。
+- 修复重命名/删除/切换公开状态后页面滚动位置跳回顶部、用户搜索框重绘失焦，以及桌面端密钥操作条换行与移动端深层路径面包屑被裁切等全站交互细节。
+

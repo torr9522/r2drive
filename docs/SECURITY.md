@@ -30,3 +30,15 @@
 
 - 重置用户访问密钥与禁用/到期均立即删除 `sessions` 表记录并取消在途分片上传；禁用/到期期间所有公开分享实时阻断（`404`），重新启用或延期后不复活历史会话。
 - 备份恢复工具 `tools/dxwp_backup.py restore` 强制清空 `sessions` 表，避免历史备份回滚复活已登出或已撤销的会话。
+
+## v2.1.0-rc.3 密钥加密保存与前端路由安全
+
+1. **认证加密与独立主密钥**：
+   - 普通用户访问密钥采用 `cryptography.hazmat.primitives.ciphers.aead.AESGCM`（AES-256-GCM，随机 96-bit Nonce，AAD=`dxwp:user-api-key:v1:{user_id}:{api_key_hash}`）落库，独立主密钥保存在 `<data_dir>/secrets/master.key`（目录 `0700`、文件 `0600`），严禁硬编码或提交 Git。
+   - 仅管理员可调用 `GET /api/admin/users/<id>/key` 按需解密单条密钥；响应头强制 `Cache-Control: no-store, no-cache, must-revalidate`、`Pragma: no-cache`、`X-Robots-Tag: noindex`。普通用户调用返回 `403`。
+   - `/api/admin/users` 列表接口与 `GET /api/admin/users/<id>` 永不返回明文密钥；前端查看后的明文仅暂存内存 `Map`，严禁写入 `localStorage` / `sessionStorage`，切换视图或登出即清空。
+   - 主密钥缺失时触发防覆盖保护（拒绝静默生成新主密钥），普通 API 摘要认证仍可正常提供服务。
+2. **URL 状态安全与跨用户隔离**：
+   - 浏览器地址栏仅承载视图路径、稳定 `userId` / `folderId` 与非敏感查询参数（`q`/`view`/`sort`），入口自动剥离 `key`/`apiKey`/`token`/`password`/`cookie`/`secret`/`auth` 等敏感参数。
+   - 站内路由仅作为 UI 导航提示，所有数据读写与跨用户管理均由服务端会话与 `resolve_target_user()` 强制校验权限。
+   - 登出时清空地址栏路径与标签页级 `sessionStorage`，不同身份重新登录绝不继承原身份私有目录。

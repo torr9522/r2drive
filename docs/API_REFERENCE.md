@@ -135,3 +135,11 @@
 
 - 新增 `POST /api/v1/folders/{folderId}/share`（文件夹公开/私密切换，与文件分享一致）。
 - 官方 CLI `client/dxwp.py`（`2.1.0-rc.2`）新增持久 HTTP/1.1 Keep-Alive、`--skip-existing` 幂等跳过以及 `rename` / `mv` / `share` / `cancel` 子命令，完整覆盖文件生命周期管理。
+
+## v2.1.0-rc.3 管理员密钥与单用户接口
+
+- `GET /api/admin/users/<id>`（仅管理员）：返回单个用户元数据（不含明文 `apiKey`）与 `masterKeyStatus`；用户不存在返回 `404`（`code: "USER_NOT_FOUND"`）。
+- `GET /api/admin/users/<id>/key`（仅管理员，`Cache-Control: no-store`）：按需解密并返回 `{userId, username, apiKey, keyVersion, siteUrl, configText}`；历史仅存摘要用户返回 `409 LEGACY_KEY_NOT_VIEWABLE`；主密钥缺失返回 `503 MASTER_KEY_MISSING`。
+- `POST /api/admin/users/<id>/backfill-key`（仅管理员）：提交 `{"apiKey": "<原完整密钥>"}`，仅当其 SHA-256 与数据库现有 `api_key_hash` 完全一致时补录密文；不匹配返回 `400 KEY_HASH_MISMATCH` 且不改动原记录。
+- 统一错误码扩展：所有 `/api/*` 错误响应均携带 `code` 字段（如 `FOLDER_NOT_FOUND`、`USER_NOT_FOUND`、`USER_DISABLED`、`USER_EXPIRED`），便于前端精确执行异常回退。
+- 官方 CLI `client/dxwp.py`（`2.1.0-rc.3`）：`upload` 与 `resume` 新增 `--rate-limit <速率>`（例如 `500K`、`2M`，默认 `0` 不限速）用于弱网/平滑带宽场景。

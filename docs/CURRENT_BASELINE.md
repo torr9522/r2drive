@@ -209,3 +209,20 @@ SQLite 自 `v2.0.0` 起引入事务化幂等 `schema_migrations` 表与 `PRAGMA 
 - rc.2 最终本地冻结分支：`freeze/dx-wp-v2.1.0-rc2-accepted`
 - 数据库版本：`PRAGMA user_version = 5`，`schema_migrations = [1, 2, 3, 4, 5]`
 - 独立测试环境状态：已部署精确候选 Commit，保留测试管理员、原测试文件与 1 个演示普通用户，只读巡检 `tools/dxwp_audit.py` 报告 `0` 项异常；两台生产服务器与 GitHub 远程仓库完全未触碰。
+
+## 本地已验收最新候选基线（v2.1.0-rc.3，未发布）
+
+- 候选版本标识：`v2.1.0-rc.3`（继承 `v2.1.0-rc.2` / `freeze/dx-wp-v2.1.0-rc2-accepted`；尚未合并 `main`，尚未推送 GitHub，尚未发布 `v2.1.0` 正式 Tag）
+- 研发分支：`codex/dx-wp-v2.1.0-rc3-viewable-keys`
+- rc.3 最终本地冻结分支：`freeze/dx-wp-v2.1.0-rc3-accepted`
+- 历史冻结分支完整保留：
+  - `freeze/dx-wp-v2.0.0-before-multiuser`
+  - `freeze/dx-wp-v2.1.0-local-accepted`（rc.1，`75a0bef21fb130bb0eedeb6e55a4f33167ba0a0d`）
+  - `freeze/dx-wp-v2.1.0-rc2-accepted`（rc.2，`aa749f28022b8d94440836fded667f8a5b74308e`）
+- 数据库结构：`schema_migrations` v6（`PRAGMA user_version = 6`，新增 `users.api_key_encrypted`、`users.api_key_key_id`）
+- 新增运行依赖：`cryptography>=42.0.0,<47.0`（188 与 192 虚拟环境均已安装）
+- 测试服务器（`192.255.175.132` / `https://mgwp.68362596.xyz/`）：
+  - 服务状态：`r2-drive=active`、`caddy=active`、`dxwp_audit.py` `totalIssues=0`
+  - 独立主密钥备份：`192:/root/r2-drive-backups/dxwp-master-key-192.key`（`0600`，`keyId=05449a878282`，与源码 Git Bundle 严格分离）
+  - 数据状态：完整保留原有管理员 `r2testadmin`、历史摘要用户 `demo-ai`（`key_version=2`，未自动重置）与全部 3 个既有文件
+- 生产服务器与 GitHub 状态：`43.161.235.65`（`wp.68362596.xyz`）、`149.248.38.208`（`mgwp1.68362596.xyz`）及 GitHub 远程仓库本轮保持 **0 写入、0 触碰**。

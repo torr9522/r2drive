@@ -103,3 +103,11 @@
 2. **`folders` 表新增列**：`is_public INTEGER NOT NULL DEFAULT 0`。迁移时将所有已存在的历史 `drive` 文件夹自动回填 `is_public = 1` 以保持 `v2.0.0` 分享链接 100% 兼容，新建网盘文件夹默认 `is_public = 0`。
 3. **新增 `upload_sessions` 表**：记录分片上传会话 `id`、`user_id`、`folder_id`、`name`、`content_type`、`total_size`、`chunk_size`、`offset`、`storage_part_path`、`conflict_policy`、`fingerprint`、`expected_sha256`、`status`、`created_at`、`updated_at`、`expires_at`，用于重启恢复、配额预留与过期垃圾清理。
 4. 迁移完成后写入 `schema_migrations (version=5)` 并设置 `PRAGMA user_version = 5`。所有历史文件 ID、`storage_path`、分享 Token、下载统计、限额与排序键原样保留。
+
+### Schema v6（v2.1.0-rc.3）
+
+- 迁移记录：`schema_migrations` 新增 `version = 6`（`_mig_6_encrypted_viewable_keys`），`PRAGMA user_version = 6`。
+- `users` 表新增列：
+  - `api_key_encrypted TEXT`：以服务器独立 256-bit 主密钥通过 AES-256-GCM 加密后的普通用户访问密钥载荷（Base64/版本前缀，AAD 绑定 `user_id` 与 `api_key_hash`）；管理员账号及历史仅存摘要的普通用户为 `NULL`。
+  - `api_key_key_id TEXT`：用于加密该行密文的主密钥标识（主密钥 SHA-256 前 12 位），用于在主密钥缺失或被错误替换时精确定位 `master_key_missing` / `master_key_mismatch`。
+- 兼容原则：保留 `api_key_hash` 与 `api_key_prefix` 不变；升级过程不重置历史用户密钥，普通 API 认证继续只查 `api_key_hash`。
