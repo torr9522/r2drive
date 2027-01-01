@@ -7,7 +7,7 @@ from dxwp.config import BASE_DIR, DB_PATH, STORAGE_DIR, UPLOADS_DIR
 from dxwp.security import now
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 @contextlib.contextmanager
@@ -189,11 +189,62 @@ def _mig_4_lookup_and_sort_indexes(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_sort ON files(user_id, file_category, folder_id, sort_order)")
 
 
+
+def _mig_5_multiuser_keys_privacy_and_uploads(conn):
+    ensure_column(conn, "users", "note", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(conn, "users", "quota_bytes", "INTEGER DEFAULT NULL")
+    ensure_column(conn, "users", "expires_at", "INTEGER DEFAULT NULL")
+    ensure_column(conn, "users", "api_key_hash", "TEXT DEFAULT NULL")
+    ensure_column(conn, "users", "api_key_prefix", "TEXT DEFAULT NULL")
+    ensure_column(conn, "users", "key_version", "INTEGER NOT NULL DEFAULT 1")
+    ensure_column(conn, "users", "last_used_at", "INTEGER DEFAULT NULL")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_api_key_hash ON users(api_key_hash) WHERE api_key_hash IS NOT NULL")
+
+    ensure_column(conn, "sessions", "key_version", "INTEGER NOT NULL DEFAULT 1")
+
+    added_folder_public = ensure_column(conn, "folders", "is_public", "INTEGER NOT NULL DEFAULT 0")
+    if added_folder_public:
+        conn.execute(
+            "UPDATE folders SET is_public = 1 WHERE folder_category = 'drive' AND share_token IS NOT NULL AND share_token != ''"
+        )
+
+    ensure_column(conn, "files", "sha256", "TEXT DEFAULT NULL")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS upload_sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'drive',
+          folder_id TEXT NOT NULL DEFAULT 'root',
+          name TEXT NOT NULL,
+          content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+          total_size INTEGER NOT NULL,
+          chunk_size INTEGER NOT NULL,
+          received_bytes INTEGER NOT NULL DEFAULT 0,
+          conflict_policy TEXT NOT NULL DEFAULT 'rename',
+          expected_sha256 TEXT DEFAULT NULL,
+          client_fingerprint TEXT DEFAULT NULL,
+          temp_path TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          committed_file_id TEXT DEFAULT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_upload_sessions_user_status ON upload_sessions(user_id, status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_upload_sessions_status_exp ON upload_sessions(status, expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_upload_sessions_fp ON upload_sessions(user_id, client_fingerprint, status)")
+
+
 SCHEMA_MIGRATIONS = [
     (1, "initial_core_tables", _mig_1_core_tables),
     (2, "add_category_stats_and_sort_order_columns", _mig_2_category_stats_and_sort_order),
     (3, "add_session_csrf_token_column", _mig_3_session_csrf_token),
     (4, "ensure_lookup_and_sort_indexes", _mig_4_lookup_and_sort_indexes),
+    (5, "multiuser_keys_privacy_and_upload_sessions", _mig_5_multiuser_keys_privacy_and_uploads),
 ]
 
 

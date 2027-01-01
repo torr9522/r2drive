@@ -59,6 +59,14 @@ from dxwp.db import (
     next_sort_order,
     write_guard,
 )
+from dxwp.auth import (
+    assert_user_active,
+    authenticate_api_key,
+    is_user_active,
+    resolve_target_user,
+    user_status,
+    user_storage_summary,
+)
 from dxwp.errors import HttpError
 from dxwp.security import (
     API_KEY_TAG,
@@ -627,7 +635,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.html(INDEX_HTML.replace("<title>dx-wp</title>", f"<title>{html.escape(SITE_NAME)}</title>"), kind="spa")
             raise HttpError(404, "Not found")
         except HttpError as exc:
-            self.json({"error": exc.message}, exc.status, headers=exc.headers)
+            payload = {"error": exc.message}
+            if path.startswith("/api/v1/"):
+                payload["code"] = exc.code
+            self.json(payload, exc.status, headers=exc.headers)
         except Exception:
             self.json({"error": "服务器错误"}, 500)
 
@@ -643,6 +654,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "POST" and path == "/api/login":
             self.verify_same_origin()
             return self.login()
+        if self.command == "POST" and path == "/api/login/key":
+            self.verify_same_origin()
+            return self.login_with_key()
         if self.command == "POST" and path == "/api/logout":
             return self.logout()
 
@@ -653,12 +667,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_authed(user, path, parsed)
         return self._api_authed(user, path, parsed)
 
-    def _api_authed(self, user, path, parsed):
+    def _api_authed(self, auth_user, path, parsed):
         if self.command == "GET" and path == "/api/me":
             hdrs = []
             if not self.csrf_cookie():
-                hdrs.append(("Set-Cookie", self.csrf_cookie_header(user["_csrf_token"], SESSION_SECONDS)))
-            return self.json({"username": user["username"], "role": user["role"], "csrfToken": user["_csrf_token"]}, headers=hdrs or None)
+                hdrs.append(("Set-Cookie", self.csrf_cookie_header(auth_user["_csrf_token"], SESSION_SECONDS)))
+            with db() as conn:
+                summary = user_storage_summary(conn, auth_user["id"], auth_user.get("quota_bytes"))
+            return self.json(
+                {
+                    "id": auth_user["id"],
+                    "username": auth_user["username"],
+                    "role": auth_user["role"],
+                    "csrfToken": auth_user["_csrf_token"],
+                    "quotaBytes": summary["quotaBytes"],
+                    "usedBytes": summary["usedBytes"],
+                    "reservedBytes": summary["reservedBytes"],
+                    "availableQuotaBytes": summary["availableQuotaBytes"],
+                    "expiresAt": auth_user.get("expires_at"),
+                    "status": user_status(auth_user),
+                },
+                headers=hdrs or None,
+            )
+
+        qs = urllib.parse.parse_qs(parsed.query)
+        target_id = (self.headers.get("X-Target-User") or qs.get("userId", [""])[0] or "").strip()
+        if target_id:
+            with db() as conn:
+                user, _managing = resolve_target_user(conn, auth_user, target_id)
+        else:
+            user = auth_user
+
         if self.command == "GET" and path == "/api/stats":
             return self.stats(user)
         if self.command == "GET" and path == "/api/image-host/files":
@@ -751,10 +790,27 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(429, f"登录失败次数过多，请在 {retry_after} 秒后重试", headers={"Retry-After": str(retry_after)})
         with db() as conn:
             user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-        if not user or user["disabled"] or not hmac.compare_digest(hash_password(password, user["salt"]), user["password_hash"]):
-            LOGIN_LIMITER.record_failure(ip, username)
-            raise HttpError(401, "用户名或密码错误")
+            if not user or not hmac.compare_digest(hash_password(password, user["salt"]), user["password_hash"]):
+                LOGIN_LIMITER.record_failure(ip, username)
+                raise HttpError(401, "用户名或密码错误")
+            st = user_status(user)
+            if st == "disabled":
+                LOGIN_LIMITER.record_failure(ip, username)
+                raise HttpError(403, "该账号已被禁用")
+            if st == "expired":
+                LOGIN_LIMITER.record_failure(ip, username)
+                raise HttpError(403, "该账号已过期")
+            conn.execute("UPDATE users SET last_used_at = ? WHERE id = ?", (now(), user["id"]))
         LOGIN_LIMITER.record_success(ip, username)
+        return self.create_session(dict(user))
+
+    def login_with_key(self):
+        body = self.read_json()
+        raw_key = body.get("apiKey") or body.get("key") or ""
+        if not isinstance(raw_key, str):
+            raise HttpError(400, "访问密钥格式错误")
+        with db() as conn:
+            user = authenticate_api_key(conn, raw_key, self.client_ip())
         return self.create_session(user)
 
     def logout(self):
@@ -780,14 +836,25 @@ class Handler(BaseHTTPRequestHandler):
     def create_session(self, user):
         token = secrets.token_urlsafe(36)
         csrf_token = secrets.token_urlsafe(32)
+        key_ver = int(user["key_version"] if "key_version" in user.keys() and user["key_version"] is not None else 1)
         with db() as conn:
             conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now(),))
             conn.execute(
-                "INSERT INTO sessions (id, user_id, token_hash, csrf_token, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (str(uuid.uuid4()), user["id"], sha256(token), csrf_token, now() + SESSION_SECONDS, now()),
+                "INSERT INTO sessions (id, user_id, token_hash, csrf_token, key_version, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), user["id"], sha256(token), csrf_token, key_ver, now() + SESSION_SECONDS, now()),
             )
+            summary = user_storage_summary(conn, user["id"], user["quota_bytes"] if "quota_bytes" in user.keys() else None)
         self.json(
-            {"username": user["username"], "role": user["role"], "csrfToken": csrf_token},
+            {
+                "id": user["id"],
+                "username": user["username"],
+                "role": user["role"],
+                "csrfToken": csrf_token,
+                "quotaBytes": summary["quotaBytes"],
+                "usedBytes": summary["usedBytes"],
+                "reservedBytes": summary["reservedBytes"],
+                "expiresAt": user["expires_at"] if "expires_at" in user.keys() else None,
+            },
             headers=[
                 ("Set-Cookie", self.csrf_cookie_header(csrf_token, SESSION_SECONDS)),
                 ("Set-Cookie", self.cookie_header(token, SESSION_SECONDS)),
@@ -800,12 +867,17 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(401, "请先登录")
         with db() as conn:
             row = conn.execute(
-                "SELECT users.*, sessions.id AS _session_id, sessions.csrf_token AS _csrf_token FROM sessions JOIN users ON sessions.user_id = users.id WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
+                "SELECT users.*, sessions.id AS _session_id, sessions.csrf_token AS _csrf_token, sessions.key_version AS _session_key_version "
+                "FROM sessions JOIN users ON sessions.user_id = users.id "
+                "WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
                 (sha256(token), now()),
             ).fetchone()
-            if not row or row["disabled"]:
+            if not row:
                 raise HttpError(401, "请先登录")
             user = dict(row)
+            if not is_user_active(user) or int(user.get("_session_key_version") or 1) != int(user.get("key_version") or 1):
+                conn.execute("DELETE FROM sessions WHERE id = ?", (user["_session_id"],))
+                raise HttpError(401, "登录已失效，请重新登录")
             if not user.get("_csrf_token"):
                 csrf_token = secrets.token_urlsafe(32)
                 conn.execute("UPDATE sessions SET csrf_token = ? WHERE id = ?", (csrf_token, user["_session_id"]))
@@ -831,7 +903,6 @@ class Handler(BaseHTTPRequestHandler):
         parent_id = body.get("parentId") or "root"
         self.assert_folder(user, parent_id)
         folder_id = str(uuid.uuid4())
-        token = secrets.token_urlsafe(24)
         ts = now()
         with db() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -839,8 +910,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(409, "当前目录已存在同名文件夹")
             sort_order = next_sort_order(conn, "folders", user["id"], "drive", parent_id)
             conn.execute(
-                "INSERT INTO folders (id, user_id, parent_id, name, share_token, folder_category, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'drive', ?, ?, ?)",
-                (folder_id, user["id"], parent_id, name, token, sort_order, ts, ts),
+                "INSERT INTO folders (id, user_id, parent_id, name, share_token, is_public, folder_category, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, 0, 'drive', ?, ?, ?)",
+                (folder_id, user["id"], parent_id, name, sort_order, ts, ts),
             )
             row = conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (folder_id, user["id"])).fetchone()
         self.json(folder_dto(row, self.origin()))
@@ -871,12 +942,13 @@ class Handler(BaseHTTPRequestHandler):
             existing = conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (folder_id, user["id"])).fetchone()
             if not existing:
                 raise HttpError(404, "文件夹不存在")
+            was_public = bool(existing["is_public"]) and bool((existing["share_token"] or "").strip())
             if is_public:
-                token = existing["share_token"] or secrets.token_urlsafe(24)
+                token = existing["share_token"] if was_public else secrets.token_urlsafe(24)
             else:
                 token = None
-            if token != existing["share_token"]:
-                conn.execute("UPDATE folders SET share_token = ?, updated_at = ? WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (token, now(), folder_id, user["id"]))
+            if token != existing["share_token"] or int(existing["is_public"] or 0) != is_public:
+                conn.execute("UPDATE folders SET is_public = ?, share_token = ?, updated_at = ? WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (is_public, token, now(), folder_id, user["id"]))
             row = conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (folder_id, user["id"])).fetchone()
         self.json(folder_dto(row, self.origin()))
 
@@ -919,8 +991,7 @@ class Handler(BaseHTTPRequestHandler):
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
         content_type = item.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
         try:
-            size, _uploaded_sha = copy_upload(item, storage_path)
-            token = secrets.token_urlsafe(24)
+            size, uploaded_sha = copy_upload(item, storage_path)
             ts = now()
             with db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -934,8 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
                     name = self.unique_name_conn(conn, user["id"], "drive", folder_id, name, "file")
                 sort_order = next_sort_order(conn, "files", user["id"], "drive", folder_id)
                 conn.execute(
-                    "INSERT INTO files (id, user_id, folder_id, name, storage_path, size, content_type, is_public, share_token, file_category, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'drive', ?, ?, ?)",
-                    (file_id, user["id"], folder_id, name, storage_path, size, content_type, token, sort_order, ts, ts),
+                    "INSERT INTO files (id, user_id, folder_id, name, storage_path, size, content_type, is_public, share_token, file_category, sha256, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, 'drive', ?, ?, ?, ?)",
+                    (file_id, user["id"], folder_id, name, storage_path, size, content_type, uploaded_sha, sort_order, ts, ts),
                 )
                 row = conn.execute("SELECT * FROM files WHERE id = ?", (file_id,)).fetchone()
         except Exception:
@@ -1032,7 +1103,7 @@ class Handler(BaseHTTPRequestHandler):
         os.makedirs(user_dir, exist_ok=True)
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
         try:
-            size, _uploaded_sha = copy_upload(item, storage_path)
+            size, uploaded_sha = copy_upload(item, storage_path)
             if not valid_image_signature(storage_path, extension):
                 raise HttpError(400, "不支持该图片格式")
             token = secrets.token_urlsafe(24)
@@ -1049,8 +1120,8 @@ class Handler(BaseHTTPRequestHandler):
                     name = self.unique_name_conn(conn, user["id"], "image_host", folder_id, name, "file")
                 sort_order = next_sort_order(conn, "files", user["id"], "image_host", folder_id)
                 conn.execute(
-                    "INSERT INTO files (id, user_id, folder_id, name, storage_path, size, content_type, is_public, share_token, file_category, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'image_host', ?, ?, ?)",
-                    (file_id, user["id"], folder_id, name, storage_path, size, expected_type, token, sort_order, ts, ts),
+                    "INSERT INTO files (id, user_id, folder_id, name, storage_path, size, content_type, is_public, share_token, file_category, sha256, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'image_host', ?, ?, ?, ?)",
+                    (file_id, user["id"], folder_id, name, storage_path, size, expected_type, token, uploaded_sha, sort_order, ts, ts),
                 )
                 row = conn.execute("SELECT * FROM files WHERE id = ? AND user_id = ?", (file_id, user["id"])).fetchone()
         except Exception:
@@ -1425,7 +1496,11 @@ class Handler(BaseHTTPRequestHandler):
         if not token:
             raise HttpError(404, "链接不存在或已失效")
         with db() as conn:
-            row = conn.execute("SELECT * FROM files WHERE share_token = ? AND is_public = 1", (token,)).fetchone()
+            row = conn.execute(
+                "SELECT files.* FROM files JOIN users u ON files.user_id = u.id "
+                "WHERE files.share_token = ? AND files.is_public = 1 AND u.disabled = 0 AND (u.expires_at IS NULL OR u.expires_at > ?)",
+                (token, now()),
+            ).fetchone()
         if not row:
             raise HttpError(404, "链接不存在或已失效")
         self.send_file(row, inline=row["file_category"] == "image_host")
@@ -1437,7 +1512,11 @@ class Handler(BaseHTTPRequestHandler):
         if not token:
             return self.share_error_response(404, "分享链接不存在或已失效")
         with db() as conn:
-            row = conn.execute("SELECT * FROM files WHERE share_token = ? AND is_public = 1", (token,)).fetchone()
+            row = conn.execute(
+                "SELECT files.* FROM files JOIN users u ON files.user_id = u.id "
+                "WHERE files.share_token = ? AND files.is_public = 1 AND u.disabled = 0 AND (u.expires_at IS NULL OR u.expires_at > ?)",
+                (token, now()),
+            ).fetchone()
         if not row:
             return self.share_error_response(404, "分享链接不存在或已失效")
         if not os.path.exists(row["storage_path"]):
@@ -1503,22 +1582,40 @@ class Handler(BaseHTTPRequestHandler):
         if not token:
             return self.share_error_response(404, "文件夹分享链接不存在或已失效")
         with db() as conn:
-            root = conn.execute("SELECT * FROM folders WHERE share_token = ? AND folder_category = 'drive'", (token,)).fetchone()
+            ts_now = now()
+            root = conn.execute(
+                "SELECT folders.* FROM folders JOIN users u ON folders.user_id = u.id "
+                "WHERE folders.share_token = ? AND folders.folder_category = 'drive' AND folders.is_public = 1 "
+                "AND u.disabled = 0 AND (u.expires_at IS NULL OR u.expires_at > ?)",
+                (token, ts_now),
+            ).fetchone()
             if not root:
                 return self.share_error_response(404, "文件夹分享链接不存在或已失效")
             if len(parts) == 7 and parts[4] == "file" and parts[6] == "download":
                 file_id = urllib.parse.unquote(parts[5])
-                file_row = conn.execute("SELECT * FROM files WHERE id = ? AND user_id = ? AND file_category = 'drive'", (file_id, root["user_id"])).fetchone()
-                if not file_row or not is_folder_descendant(conn, root["user_id"], file_row["folder_id"], root["id"]):
+                file_row = conn.execute(
+                    "SELECT * FROM files WHERE id = ? AND user_id = ? AND file_category = 'drive' AND is_public = 1",
+                    (file_id, root["user_id"]),
+                ).fetchone()
+                if not file_row or not is_public_folder_descendant(conn, root["user_id"], file_row["folder_id"], root["id"]):
                     raise HttpError(404, "文件不存在")
                 return self.send_file(file_row)
             qs = urllib.parse.parse_qs(parsed.query)
             current_id = qs.get("folderId", [root["id"]])[0]
-            if not is_folder_descendant(conn, root["user_id"], current_id, root["id"]):
+            if not is_public_folder_descendant(conn, root["user_id"], current_id, root["id"]):
                 return self.share_error_response(404, "文件夹不存在")
-            current = root if current_id == root["id"] else conn.execute("SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'", (current_id, root["user_id"])).fetchone()
-            folders = conn.execute("SELECT * FROM folders WHERE user_id = ? AND parent_id = ? AND folder_category = 'drive' ORDER BY sort_order, id", (root["user_id"], current_id)).fetchall()
-            files = conn.execute("SELECT * FROM files WHERE user_id = ? AND folder_id = ? AND file_category = 'drive' ORDER BY sort_order, id", (root["user_id"], current_id)).fetchall()
+            current = root if current_id == root["id"] else conn.execute(
+                "SELECT * FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive' AND is_public = 1",
+                (current_id, root["user_id"]),
+            ).fetchone()
+            folders = conn.execute(
+                "SELECT * FROM folders WHERE user_id = ? AND parent_id = ? AND folder_category = 'drive' AND is_public = 1 ORDER BY sort_order, id",
+                (root["user_id"], current_id),
+            ).fetchall()
+            files = conn.execute(
+                "SELECT * FROM files WHERE user_id = ? AND folder_id = ? AND file_category = 'drive' AND is_public = 1 ORDER BY sort_order, id",
+                (root["user_id"], current_id),
+            ).fetchall()
             crumb_chain = []
             cursor = current
             seen = set()
@@ -1918,14 +2015,33 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+def is_public_folder_descendant(conn, user_id, folder_id, ancestor_id):
+    cursor = folder_id
+    seen = set()
+    while cursor and cursor != "root" and cursor not in seen:
+        row = conn.execute(
+            "SELECT id, parent_id, is_public FROM folders WHERE id = ? AND user_id = ? AND folder_category = 'drive'",
+            (cursor, user_id),
+        ).fetchone()
+        if not row or not int(row["is_public"] or 0):
+            return False
+        if row["id"] == ancestor_id:
+            return True
+        seen.add(cursor)
+        cursor = row["parent_id"]
+    return False
+
+
 def folder_dto(row, origin=None):
-    share_path = f"/share/folder/{urllib.parse.quote(row['share_token'])}" if row["share_token"] else None
+    is_pub = bool(row["is_public"]) if "is_public" in row.keys() else bool(row["share_token"])
+    token = (row["share_token"] or "").strip() if is_pub else ""
+    share_path = f"/share/folder/{urllib.parse.quote(token)}" if token else None
     share_url = f"{origin}{share_path}" if origin and share_path else share_path
     return {
         "id": row["id"],
         "parentId": row["parent_id"],
         "name": row["name"],
-        "isPublic": bool(row["share_token"]),
+        "isPublic": is_pub,
         "shareUrl": share_url,
         "sortOrder": row["sort_order"],
         "updatedAt": row["updated_at"],
@@ -1956,6 +2072,8 @@ def file_dto(row, origin=None):
         "size": row["size"],
         "contentType": row["content_type"],
         "fileCategory": row["file_category"],
+        "sha256": row["sha256"] if "sha256" in row.keys() else None,
+        "ownerId": row["user_id"],
         "sortOrder": row["sort_order"],
         "downloadCount": row["download_count"],
         "downloadBytes": row["download_bytes"],
