@@ -16,111 +16,81 @@ import threading
 import time
 import urllib.parse
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from python_multipart import parse_form
 from python_multipart.exceptions import FormParserError, MultipartParseError
 
-
-BASE_DIR = os.environ.get("R2_DRIVE_DATA", "/opt/r2-drive/data")
-SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "drive.sqlite3")
-STORAGE_DIR = os.path.join(BASE_DIR, "storage")
-APP_VERSION = "v2.0.0"
-SITE_NAME = os.environ.get("R2_DRIVE_SITE_NAME", "dx-wp")
-FAVICON_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-    '<rect width="32" height="32" rx="8" fill="#2563eb"/>'
-    '<path d="M7 11.5a2 2 0 0 1 2-2h4.2l1.8 2H23a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-10z" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round"/>'
-    '<path d="M12 17.5h8" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/>'
-    '</svg>'
+from dxwp.config import (
+    APP_VERSION,
+    BASE_DIR,
+    COOKIE_NAME,
+    CSRF_COOKIE_NAME,
+    DB_PATH,
+    DEFAULT_RESUMABLE_CHUNK_SIZE,
+    DOWNLOAD_CHUNK_SIZE,
+    FAVICON_DATA_URI,
+    FAVICON_SVG,
+    IMAGE_CONTENT_TYPES,
+    MAX_CONCURRENT_UPLOADS,
+    MAX_HTTP_WORKERS,
+    MAX_JSON_BYTES,
+    MAX_NAME,
+    MAX_RESUMABLE_CHUNK_SIZE,
+    MAX_UPLOAD_BYTES,
+    MIN_FREE_DISK_BYTES,
+    MIN_FREE_DISK_RATIO,
+    SESSION_SECONDS,
+    SITE_NAME,
+    SOCKET_TIMEOUT_SECONDS,
+    SOURCE_DIR,
+    STORAGE_DIR,
+    UPLOADS_DIR,
+    UPLOAD_SESSION_TTL_SECONDS,
 )
-FAVICON_DATA_URI = "data:image/svg+xml," + urllib.parse.quote(FAVICON_SVG, safe="")
-COOKIE_NAME = "r2_drive_session"
-CSRF_COOKIE_NAME = "dx_csrf"
-SESSION_SECONDS = 30 * 86400
-
-
-class LoginRateLimiter:
-    MAX_KEYS = 4096
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._buckets = {}
-
-    def _cfg(self):
-        def env_int(name, default, minimum=1):
-            try:
-                return max(minimum, int(os.environ.get(name, str(default))))
-            except ValueError:
-                return default
-        window = env_int("R2_DRIVE_LOGIN_WINDOW_SEC", 300, 1)
-        max_user = env_int("R2_DRIVE_LOGIN_MAX_ATTEMPTS", 5, 1)
-        max_ip = env_int("R2_DRIVE_LOGIN_IP_MAX_ATTEMPTS", 15, max_user)
-        cooldown = env_int("R2_DRIVE_LOGIN_COOLDOWN_SEC", 60, 1)
-        max_cooldown = env_int("R2_DRIVE_LOGIN_MAX_COOLDOWN_SEC", 300, cooldown)
-        return window, max_user, max_ip, cooldown, max_cooldown
-
-    def _prune(self, current, window):
-        if len(self._buckets) < 512:
-            return
-        stale = [k for k, v in self._buckets.items() if v["blocked_until"] <= current and not [t for t in v["fails"] if current - t < window]]
-        for k in stale:
-            del self._buckets[k]
-        if len(self._buckets) >= self.MAX_KEYS:
-            oldest = sorted(self._buckets.items(), key=lambda kv: kv[1]["last_seen"])[: len(self._buckets) - self.MAX_KEYS + 256]
-            for k, _ in oldest:
-                del self._buckets[k]
-
-    def check(self, ip, username):
-        current = time.time()
-        window, _, _, _, _ = self._cfg()
-        keys = [(ip, (username or "").strip().lower()), (ip, "*")]
-        with self._lock:
-            self._prune(current, window)
-            retry = 0
-            for key in keys:
-                entry = self._buckets.get(key)
-                if entry and entry["blocked_until"] > current:
-                    retry = max(retry, int(entry["blocked_until"] - current) + 1)
-            return retry
-
-    def record_failure(self, ip, username):
-        current = time.time()
-        window, max_user, max_ip, cooldown, max_cooldown = self._cfg()
-        targets = [((ip, (username or "").strip().lower()), max_user), ((ip, "*"), max_ip)]
-        with self._lock:
-            self._prune(current, window)
-            for key, limit in targets:
-                entry = self._buckets.get(key) or {"fails": [], "blocked_until": 0.0, "strikes": 0, "last_seen": current}
-                entry["fails"] = [t for t in entry["fails"] if current - t < window]
-                entry["fails"].append(current)
-                entry["last_seen"] = current
-                if len(entry["fails"]) >= limit:
-                    entry["strikes"] = min(entry["strikes"] + 1, 4)
-                    duration = min(max_cooldown, cooldown * (2 ** (entry["strikes"] - 1)))
-                    entry["blocked_until"] = max(entry["blocked_until"], current + duration)
-                    entry["fails"] = []
-                self._buckets[key] = entry
-
-    def record_success(self, ip, username):
-        key = (ip, (username or "").strip().lower())
-        with self._lock:
-            self._buckets.pop(key, None)
-
-
-LOGIN_LIMITER = LoginRateLimiter()
-MAX_NAME = 180
-MAX_UPLOAD_BYTES = int(os.environ.get("R2_DRIVE_MAX_UPLOAD_BYTES", str(10 * 1024**3)))
-MAX_JSON_BYTES = 1024 * 1024
-DOWNLOAD_CHUNK_SIZE = 16 * 1024
-IMAGE_CONTENT_TYPES = {
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-}
+from dxwp.db import (
+    SCHEMA_MIGRATIONS,
+    SCHEMA_VERSION,
+    compact_sort_orders,
+    db,
+    ensure_column,
+    init_db,
+    initialize_sort_orders,
+    next_sort_order,
+    write_guard,
+)
+from dxwp.errors import HttpError
+from dxwp.security import (
+    API_KEY_TAG,
+    LOGIN_LIMITER,
+    LoginRateLimiter,
+    generate_api_key,
+    hash_password,
+    now,
+    sha256,
+)
+from dxwp.server import BoundedThreadingHTTPServer
+from dxwp.utils import (
+    SHARE_BASE_CSS,
+    SHARE_SVG_ALERT,
+    SHARE_SVG_BACK,
+    SHARE_SVG_BRAND,
+    SHARE_SVG_CHEVRON,
+    SHARE_SVG_DOWNLOAD,
+    SHARE_SVG_FOLDER,
+    clean_name,
+    copy_upload,
+    describe_file_type,
+    format_size,
+    format_time,
+    parse_download_limit,
+    parse_range_header,
+    remove_file,
+    safe_name,
+    sha256_file_stream,
+    share_icon_svg,
+    valid_image_signature,
+)
 
 
 INDEX_HTML = r"""<!doctype html>
@@ -615,221 +585,6 @@ function enc(s){return encodeURIComponent(s)}
 </script></body></html>"""
 
 
-class HttpError(Exception):
-    def __init__(self, status, message, headers=None):
-        super().__init__(message)
-        self.status = status
-        self.message = message
-        self.headers = headers
-
-
-SCHEMA_VERSION = 4
-
-
-def _mig_1_core_tables(conn):
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-          id TEXT PRIMARY KEY,
-          username TEXT NOT NULL UNIQUE,
-          password_hash TEXT NOT NULL,
-          salt TEXT NOT NULL,
-          role TEXT NOT NULL DEFAULT 'admin',
-          disabled INTEGER NOT NULL DEFAULT 0,
-          created_at INTEGER NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS sessions (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          token_hash TEXT NOT NULL UNIQUE,
-          csrf_token TEXT,
-          expires_at INTEGER NOT NULL,
-          created_at INTEGER NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS folders (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          parent_id TEXT NOT NULL DEFAULT 'root',
-          name TEXT NOT NULL,
-          share_token TEXT UNIQUE,
-          folder_category TEXT NOT NULL DEFAULT 'drive',
-          sort_order INTEGER NOT NULL DEFAULT 0,
-          created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_user_parent ON folders(user_id, parent_id)")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS files (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          folder_id TEXT NOT NULL DEFAULT 'root',
-          name TEXT NOT NULL,
-          storage_path TEXT NOT NULL,
-          size INTEGER NOT NULL,
-          content_type TEXT NOT NULL,
-          download_count INTEGER NOT NULL DEFAULT 0,
-          download_bytes INTEGER NOT NULL DEFAULT 0,
-          download_limit_bytes INTEGER DEFAULT NULL,
-          is_public INTEGER NOT NULL DEFAULT 0,
-          share_token TEXT UNIQUE,
-          file_category TEXT NOT NULL DEFAULT 'drive',
-          sort_order INTEGER NOT NULL DEFAULT 0,
-          created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
-        )
-        """
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_user_folder ON files(user_id, folder_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_share ON files(share_token)")
-
-
-def _mig_2_category_stats_and_sort_order(conn):
-    ensure_column(conn, "folders", "share_token", "TEXT")
-    ensure_column(conn, "folders", "folder_category", "TEXT NOT NULL DEFAULT 'drive'")
-    ensure_column(conn, "files", "download_count", "INTEGER NOT NULL DEFAULT 0")
-    ensure_column(conn, "files", "download_bytes", "INTEGER NOT NULL DEFAULT 0")
-    ensure_column(conn, "files", "download_limit_bytes", "INTEGER DEFAULT NULL")
-    ensure_column(conn, "files", "file_category", "TEXT NOT NULL DEFAULT 'drive'")
-    folders_need_order = ensure_column(conn, "folders", "sort_order", "INTEGER NOT NULL DEFAULT 0")
-    files_need_order = ensure_column(conn, "files", "sort_order", "INTEGER NOT NULL DEFAULT 0")
-    if folders_need_order:
-        initialize_sort_orders(conn, "folders")
-    if files_need_order:
-        initialize_sort_orders(conn, "files")
-
-
-def _mig_3_session_csrf_token(conn):
-    ensure_column(conn, "sessions", "csrf_token", "TEXT")
-
-
-def _mig_4_lookup_and_sort_indexes(conn):
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_share ON folders(share_token) WHERE share_token IS NOT NULL")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_user_category ON folders(user_id, folder_category, parent_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_user_category ON files(user_id, file_category, updated_at)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_sort ON folders(user_id, folder_category, parent_id, sort_order)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_sort ON files(user_id, file_category, folder_id, sort_order)")
-
-
-SCHEMA_MIGRATIONS = [
-    (1, "initial_core_tables", _mig_1_core_tables),
-    (2, "add_category_stats_and_sort_order_columns", _mig_2_category_stats_and_sort_order),
-    (3, "add_session_csrf_token_column", _mig_3_session_csrf_token),
-    (4, "ensure_lookup_and_sort_indexes", _mig_4_lookup_and_sort_indexes),
-]
-
-
-def init_db():
-    os.makedirs(BASE_DIR, exist_ok=True)
-    os.makedirs(STORAGE_DIR, exist_ok=True)
-    with db() as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-              version INTEGER PRIMARY KEY,
-              name TEXT NOT NULL,
-              applied_at INTEGER NOT NULL
-            )
-            """
-        )
-        applied = {row["version"] for row in conn.execute("SELECT version FROM schema_migrations").fetchall()}
-        for version, name, fn in SCHEMA_MIGRATIONS:
-            if version in applied:
-                continue
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                fn(conn)
-                conn.execute(
-                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-                    (version, name, now()),
-                )
-                conn.execute(f"PRAGMA user_version = {int(version)}")
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-        current_uv = conn.execute("PRAGMA user_version").fetchone()[0]
-        if current_uv < SCHEMA_VERSION:
-            conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
-
-
-@contextlib.contextmanager
-def write_guard():
-    os.makedirs(BASE_DIR, exist_ok=True)
-    lock_path = os.path.join(BASE_DIR, ".dxwp-write.lock")
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_SH)
-        yield
-    finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
-
-
-def db():
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=15000")
-    return conn
-
-
-def ensure_column(conn, table, column, definition):
-    columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-    if column not in columns:
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-        return True
-    return False
-
-
-def initialize_sort_orders(conn, table):
-    parent_column = "parent_id" if table == "folders" else "folder_id"
-    category_column = "folder_category" if table == "folders" else "file_category"
-    legacy_order = "name COLLATE NOCASE, id" if table == "folders" else "updated_at DESC, id"
-    groups = conn.execute(
-        f"SELECT DISTINCT user_id, {category_column} AS category, {parent_column} AS parent_id FROM {table}"
-    ).fetchall()
-    for group in groups:
-        rows = conn.execute(
-            f"SELECT id FROM {table} WHERE user_id = ? AND {category_column} = ? AND {parent_column} = ? ORDER BY {legacy_order}",
-            (group["user_id"], group["category"], group["parent_id"]),
-        ).fetchall()
-        for position, row in enumerate(rows):
-            conn.execute(f"UPDATE {table} SET sort_order = ? WHERE id = ?", (position, row["id"]))
-
-
-def next_sort_order(conn, table, user_id, category, parent_id):
-    parent_column = "parent_id" if table == "folders" else "folder_id"
-    category_column = "folder_category" if table == "folders" else "file_category"
-    row = conn.execute(
-        f"SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM {table} WHERE user_id = ? AND {category_column} = ? AND {parent_column} = ?",
-        (user_id, category, parent_id),
-    ).fetchone()
-    return int(row["next_order"])
-
-
-def compact_sort_orders(conn, table, user_id, category, parent_id):
-    parent_column = "parent_id" if table == "folders" else "folder_id"
-    category_column = "folder_category" if table == "folders" else "file_category"
-    rows = conn.execute(
-        f"SELECT id FROM {table} WHERE user_id = ? AND {category_column} = ? AND {parent_column} = ? ORDER BY sort_order, id",
-        (user_id, category, parent_id),
-    ).fetchall()
-    for position, row in enumerate(rows):
-        conn.execute(f"UPDATE {table} SET sort_order = ? WHERE id = ?", (position, row["id"]))
-
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "R2DriveVPS/0.1"
@@ -1164,7 +919,7 @@ class Handler(BaseHTTPRequestHandler):
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
         content_type = item.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
         try:
-            size = copy_upload(item, storage_path)
+            size, _uploaded_sha = copy_upload(item, storage_path)
             token = secrets.token_urlsafe(24)
             ts = now()
             with db() as conn:
@@ -1277,7 +1032,7 @@ class Handler(BaseHTTPRequestHandler):
         os.makedirs(user_dir, exist_ok=True)
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
         try:
-            size = copy_upload(item, storage_path)
+            size, _uploaded_sha = copy_upload(item, storage_path)
             if not valid_image_signature(storage_path, extension):
                 raise HttpError(400, "不支持该图片格式")
             token = secrets.token_urlsafe(24)
@@ -2234,33 +1989,6 @@ def is_folder_descendant_db(user_id, folder_id, root_id):
         return is_folder_descendant(conn, user_id, folder_id, root_id)
 
 
-def parse_range_header(header, size):
-    if size <= 0:
-        raise ValueError("empty file has no satisfiable byte range")
-    if not header.startswith("bytes="):
-        raise ValueError("unsupported range unit")
-    spec = header[6:].strip()
-    if "," in spec or "-" not in spec:
-        raise ValueError("unsupported range")
-    start_text, end_text = spec.split("-", 1)
-    if not start_text:
-        if not end_text or not end_text.isdigit():
-            raise ValueError("invalid suffix range")
-        suffix = int(end_text)
-        if suffix <= 0:
-            raise ValueError("invalid suffix range")
-        start = max(size - suffix, 0)
-        end = size - 1
-    else:
-        if not start_text.isdigit() or (end_text and not end_text.isdigit()):
-            raise ValueError("invalid range")
-        start = int(start_text)
-        end = int(end_text) if end_text else size - 1
-        if start >= size or start > end:
-            raise ValueError("unsatisfiable range")
-        end = min(end, size - 1)
-    return start, end
-
 
 def record_download(file_id, sent_bytes, completed):
     sent_bytes = max(0, int(sent_bytes or 0))
@@ -2286,232 +2014,13 @@ def assert_download_allowed(row, expected_bytes=None):
         raise HttpError(403, "该文件下载流量已达到限制")
 
 
-def parse_download_limit(value):
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise HttpError(400, "流量限制必须是非负整数")
-    if isinstance(value, str):
-        value = value.strip()
-        if value == "":
-            return None
-        if not re.fullmatch(r"\d+", value):
-            raise HttpError(400, "流量限制必须是非负整数")
-        value = int(value)
-    if not isinstance(value, int) or value < 0:
-        raise HttpError(400, "流量限制必须是非负整数")
-    return value
-
-
-def clean_name(value, label, min_len, max_len):
-    if value is None:
-        value = ""
-    if not isinstance(value, str):
-        raise HttpError(400, f"{label}必须是字符串")
-    name = value.strip()
-    if len(name) < min_len:
-        raise HttpError(400, f"{label}太短")
-    if len(name) > max_len:
-        raise HttpError(400, f"{label}不能超过 {max_len} 个字符")
-    if "/" in name or "\\" in name or "\0" in name:
-        raise HttpError(400, f"{label}不能包含路径分隔符")
-    return name
-
-
-def safe_name(name):
-    return re.sub(r"[^A-Za-z0-9._()-]+", "_", name)[:120] or "file"
-
-
-def valid_image_signature(path, extension):
-    with open(path, "rb") as src:
-        header = src.read(16)
-    if extension in (".jpg", ".jpeg"):
-        return header.startswith(b"\xff\xd8\xff")
-    if extension == ".png":
-        return header.startswith(b"\x89PNG\r\n\x1a\n")
-    if extension == ".gif":
-        return header.startswith((b"GIF87a", b"GIF89a"))
-    if extension == ".webp":
-        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
-    return False
-
-
-def copy_upload(item, destination):
-    item.file_object.seek(0)
-    written = 0
-    with open(destination, "xb") as out:
-        while True:
-            chunk = item.file_object.read(1024 * 1024)
-            if not chunk:
-                break
-            written += len(chunk)
-            out.write(chunk)
-    return written
-
-
-def remove_file(path):
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        pass
-
-
-
-SHARE_SVG_BRAND = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    '<path d="M4 9.5a2 2 0 0 1 2-2h3.6l1.7 2H18a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8.5z"/>'
-    '<path d="M9 14.5h6"/></svg>'
-)
-SHARE_SVG_DOWNLOAD = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
-    '<polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>'
-)
-SHARE_SVG_FOLDER = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>'
-)
-SHARE_SVG_BACK = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>'
-)
-SHARE_SVG_CHEVRON = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    '<path d="m9 18 6-6-6-6"/></svg>'
-)
-SHARE_SVG_ALERT = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" '
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>'
-)
-
-
-def describe_file_type(name, content_type):
-    ext = os.path.splitext(name or "")[1].lower()
-    ct = (content_type or "").split(";", 1)[0].strip().lower()
-    ext_map = {
-        ".txt": ("文本文档", "text"),
-        ".md": ("Markdown 文档", "text"),
-        ".log": ("日志文件", "text"),
-        ".json": ("JSON 数据", "text"),
-        ".csv": ("CSV 表格", "text"),
-        ".xml": ("XML 文档", "text"),
-        ".pdf": ("PDF 文档", "pdf"),
-        ".zip": ("ZIP 压缩包", "archive"),
-        ".rar": ("RAR 压缩包", "archive"),
-        ".7z": ("7Z 压缩包", "archive"),
-        ".tar": ("TAR 归档", "archive"),
-        ".gz": ("GZ 压缩包", "archive"),
-        ".apk": ("Android 安装包", "apk"),
-        ".exe": ("Windows 可执行程序", "exe"),
-        ".msi": ("Windows 安装包", "exe"),
-        ".dmg": ("macOS 映像", "exe"),
-        ".deb": ("Debian 安装包", "exe"),
-        ".iso": ("磁盘映像", "disc"),
-        ".wim": ("Windows 映像", "disc"),
-        ".img": ("磁盘映像", "disc"),
-        ".jpg": ("JPEG 图片", "image"),
-        ".jpeg": ("JPEG 图片", "image"),
-        ".png": ("PNG 图片", "image"),
-        ".webp": ("WEBP 图片", "image"),
-        ".gif": ("GIF 图片", "image"),
-        ".mp4": ("MP4 视频", "video"),
-        ".mkv": ("MKV 视频", "video"),
-        ".mov": ("MOV 视频", "video"),
-        ".webm": ("WebM 视频", "video"),
-        ".mp3": ("MP3 音频", "audio"),
-        ".wav": ("WAV 音频", "audio"),
-        ".flac": ("FLAC 音频", "audio"),
-    }
-    if ext in ext_map:
-        return ext_map[ext]
-    if ct == "text/plain":
-        return ("文本文档", "text")
-    if ct == "application/pdf":
-        return ("PDF 文档", "pdf")
-    if ct == "application/zip":
-        return ("ZIP 压缩包", "archive")
-    if ct.startswith("image/"):
-        return ("图片文件", "image")
-    if ct.startswith("video/"):
-        return ("视频文件", "video")
-    if ct.startswith("audio/"):
-        return ("音频文件", "audio")
-    if ct.startswith("text/"):
-        return ("文本文件", "text")
-    return ("普通文件", "file")
-
-
-def share_icon_svg(kind):
-    paths = {
-        "text": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
-        "pdf": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M9 11h3"/>',
-        "archive": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 12h.01"/><path d="M10 16h.01"/><path d="M10 8h.01"/>',
-        "apk": '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
-        "exe": '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
-        "disc": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>',
-        "image": '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
-        "video": '<rect width="18" height="14" x="3" y="5" rx="2"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/>',
-        "audio": '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
-        "file": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
-    }
-    inner = paths.get(kind, paths["file"])
-    return f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{inner}</svg>'
-
-
-SHARE_BASE_CSS = """
-*{box-sizing:border-box}
-:root{--accent:#2563eb;--accent-hover:#1d4ed8;--accent-soft:#eff6ff;--bg:#f8fafc;--surface:#fff;--soft:#f1f5f9;--text:#18181b;--sub:#475569;--muted:#64748b;--border:#e2e8f0;--danger:#dc2626;--danger-soft:#fef2f2;font-family:Inter,"Noto Sans SC",system-ui,-apple-system,sans-serif;color:var(--text);background:var(--bg)}
-html,body{margin:0;padding:0;background:var(--bg)}
-body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom))}
-main{width:min(540px,100%);background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:24px;box-shadow:0 8px 30px rgba(15,23,42,.06)}
-.share-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:16px;margin-bottom:20px;border-bottom:1px solid #f1f5f9}
-.share-brand{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:15px;color:var(--text);letter-spacing:-.02em}
-.share-mark{width:30px;height:30px;border-radius:8px;background:var(--accent);color:#fff;display:grid;place-items:center;flex:none}
-.share-mark svg{width:18px;height:18px;display:block}
-.share-badge{font-size:11px;font-weight:700;color:var(--accent);background:var(--accent-soft);border:1px solid #bfdbfe;padding:3px 9px;border-radius:99px}
-.ico{width:46px;height:46px;border-radius:11px;display:grid;place-items:center;flex:none}
-.ico svg{width:24px;height:24px;display:block}
-.ico-sm{width:34px;height:34px;border-radius:8px}
-.ico-sm svg{width:18px;height:18px}
-.ico-folder{background:#eff6ff;color:#2563eb}.ico-archive{background:#fffbeb;color:#d97706}.ico-pdf{background:#fef2f2;color:#dc2626}.ico-text{background:#f1f5f9;color:#475569}.ico-apk{background:#ecfdf5;color:#059669}.ico-exe{background:#eef2ff;color:#4f46e5}.ico-disc{background:#f5f3ff;color:#7c3aed}.ico-image{background:#f0f9ff;color:#0284c7}.ico-video{background:#faf5ff;color:#9333ea}.ico-audio{background:#f0fdfa;color:#0d9488}.ico-file{background:#f1f5f9;color:#475569}.ico-error{background:var(--danger-soft);color:var(--danger)}
-"""
-
-def format_size(size):
-    size = int(size or 0)
-    units = ["B", "KB", "MB", "GB", "TB"]
-    value = float(size)
-    unit = units[0]
-    for unit in units:
-        if value < 1024 or unit == units[-1]:
-            break
-        value /= 1024
-    return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
-
-
-def format_time(timestamp):
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(timestamp or 0)))
-
-
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 210000).hex()
-
-
-def sha256(value):
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def now():
-    return int(time.time())
-
 
 if __name__ == "__main__":
     init_db()
     host = os.environ.get("R2_DRIVE_HOST", "127.0.0.1")
     port = int(os.environ.get("R2_DRIVE_PORT", "8090"))
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+    server = BoundedThreadingHTTPServer((host, port), Handler)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
