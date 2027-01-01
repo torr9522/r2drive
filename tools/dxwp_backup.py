@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -74,7 +75,16 @@ def backup_concurrency_lock(lock_dir: Path):
 @contextlib.contextmanager
 def exclusive_snapshot_lock(data_dir: Path, timeout_sec: float = 30.0):
     lock_path = data_dir / ".dxwp-write.lock"
+    existed = lock_path.exists()
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    if not existed and hasattr(os, "geteuid") and os.geteuid() == 0:
+        db_file = data_dir / "drive.sqlite3"
+        try:
+            st = db_file.stat() if db_file.exists() else data_dir.stat()
+            if st.st_uid != 0 or st.st_gid != 0:
+                os.fchown(fd, st.st_uid, st.st_gid)
+        except OSError:
+            pass
     deadline = time.monotonic() + max(0.5, float(timeout_sec))
     try:
         while True:
@@ -128,6 +138,13 @@ def create_backup(
         raise FileNotFoundError(f"源数据库不存在: {src_db}")
     if not os.access(out_file.parent, os.W_OK | os.X_OK):
         raise PermissionError(f"目标目录无写入权限: {out_file.parent}")
+    # Also respect read-only directory mode bits (0500/0555) even when invoked as root
+    try:
+        dir_mode = out_file.parent.stat().st_mode
+        if (dir_mode & 0o222) == 0:
+            raise PermissionError(f"目标目录处于只读权限 ({oct(dir_mode & 0o777)}): {out_file.parent}")
+    except OSError:
+        pass
 
     if low_priority and hasattr(os, "nice"):
         try:
@@ -158,13 +175,27 @@ def create_backup(
     if free_out < required:
         raise RuntimeError(f"目标磁盘剩余空间不足: 可用 {free_out} B, 预估需要 {required} B")
 
+    force_cross_fs = os.environ.get("DXWP_BACKUP_FORCE_CROSS_FS") == "1"
+    stage_min_free = int(os.environ.get("DXWP_BACKUP_STAGE_MIN_FREE_BYTES", "0") or "0")
+    stage_parent = out_file.parent if force_cross_fs else (src_base if os.access(src_base, os.W_OK | os.X_OK) else out_file.parent)
+    stage_free = shutil.disk_usage(stage_parent).free
+    stage_needed = max(src_db.stat().st_size + (est_bytes if force_cross_fs else 0) + 4 * 1024 * 1024, stage_min_free)
+    if stage_free < stage_needed:
+        raise RuntimeError(f"临时快照目录剩余空间不足: 可用 {stage_free} B, 预估需要 {stage_needed} B")
+
     with backup_concurrency_lock(out_file.parent):
         tmp_archive = out_file.with_name(f".{out_file.name}.{os.getpid()}.tmp")
-        # Prefer staging on same FS as src_base when writable so hardlinks use 0 extra bytes!
-        stage_parent = src_base if os.access(src_base, os.W_OK | os.X_OK) else out_file.parent
         staging = Path(tempfile.mkdtemp(prefix=".dxwp-bkstage-", dir=stage_parent))
         hook_delay_ms = int(os.environ.get("DXWP_BACKUP_HOOK_AFTER_DB_MS", "0") or "0")
+        pack_delay_ms = int(os.environ.get("DXWP_BACKUP_HOOK_BEFORE_PACK_MS", "0") or "0")
         used_hardlinks = False
+        prev_sigterm = None
+        def _on_term(signum, frame):
+            raise SystemExit(128 + signum)
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _on_term)
+        except (ValueError, OSError):
+            prev_sigterm = None
         try:
             os.chmod(staging, 0o700)
             staged_db = staging / "drive.sqlite3"
@@ -200,11 +231,14 @@ def create_backup(
                         continue
                     dst_file = staged_storage / rel
                     dst_file.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        os.link(sp, dst_file)
-                        used_hardlinks = True
-                    except OSError:
+                    if force_cross_fs:
                         shutil.copy2(sp, dst_file)
+                    else:
+                        try:
+                            os.link(sp, dst_file)
+                            used_hardlinks = True
+                        except OSError:
+                            shutil.copy2(sp, dst_file)
                     sz = dst_file.stat().st_size
                     if sz != int(row["size"]):
                         raise RuntimeError(f"文件大小与数据库记录不一致: {row['id']} (db={row['size']}, disk={sz})")
@@ -267,6 +301,8 @@ def create_backup(
             manifest_path = staging / "manifest.json"
             manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
+            if pack_delay_ms > 0:
+                time.sleep(pack_delay_ms / 1000.0)
             if compression == "none":
                 tar_ctx = tarfile.open(tmp_archive, "w")
             elif compression == "fast":
@@ -300,7 +336,7 @@ def create_backup(
                 "totalStorageBytes": total_storage_bytes,
                 "schemaUserVersion": user_version,
             }
-        except Exception:
+        except BaseException:
             try:
                 if tmp_archive.exists():
                     tmp_archive.unlink()
@@ -309,6 +345,11 @@ def create_backup(
             raise
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+            if prev_sigterm is not None:
+                try:
+                    signal.signal(signal.SIGTERM, prev_sigterm)
+                except (ValueError, OSError):
+                    pass
 
 
 def _safe_extract_tar(tf: tarfile.TarFile, dest: Path):
@@ -406,6 +447,10 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False) -> di
                 if not Path(new_sp).is_file():
                     raise RuntimeError(f"恢复后实体路径不存在: {r['id']} -> {new_sp}")
                 conn.execute("UPDATE files SET storage_path = ? WHERE id = ?", (new_sp, r["id"]))
+            # Never resurrect old/revoked login sessions on restore; users must re-authenticate cleanly
+            has_sess = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone())
+            if has_sess:
+                conn.execute("DELETE FROM sessions")
             # Mark any backed-up in-flight upload_sessions cancelled so restored DB has zero dangling .part refs
             has_up = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_sessions'").fetchone())
             if has_up:
