@@ -30,6 +30,9 @@
     pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
     play: '<polygon points="6 4 20 12 6 20 6 4"/>',
     ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    fileCode: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/>',
+    eyeOff: '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',
   });
 
   const RESUME_STORAGE_KEY = "dxwp_resumable_uploads_v1";
@@ -188,6 +191,7 @@
       S.managingUser = null;
       S.folder = "root";
     }
+    _revealedKeys.clear();
     S.view = "drive";
     S.search = "";
     S.error = "";
@@ -199,6 +203,7 @@
       S.managingUser = null;
       S.imageFolder = "root";
     }
+    _revealedKeys.clear();
     S.view = "imageHost";
     S.search = "";
     S.error = "";
@@ -220,6 +225,7 @@
       const data = await api(`/api/admin/users${q}`);
       S.adminUsers = data.users || [];
       S.adminDisk = data.disk || null;
+      S.adminMasterKeyStatus = data.masterKeyStatus || "ok";
       const selfRow = S.adminUsers.find((u) => (S.userId && u.id === S.userId) || u.role === "admin");
       if (selfRow) {
         S.usedBytes = selfRow.usedBytes ?? S.usedBytes;
@@ -328,7 +334,7 @@
   window.auth = function auth(isInit) {
     app.className = "auth";
     if (isInit) {
-      app.innerHTML = `<form class="card" id="initForm"><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>私人网盘</small></span></div><h1>创建系统管理员</h1><p>首次部署需要创建管理员账户。</p>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<label><span>用户名</span><input name="username" value="${esc(S.loginUser)}" autocomplete="username" minlength="3" maxlength="32" required></label><label><span>密码</span><span class="pw-wrap"><input name="password" type="password" autocomplete="new-password" minlength="10" required><button type="button" class="pw-toggle" onclick="togglePw(this)" title="显示密码" aria-label="显示密码">${svgIcon("eye")}</button></span></label><button class="primary full">完成初始化</button></form>`;
+      app.innerHTML = `<form class="card" id="initForm"><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>私人网盘</small></span></div><h1>创建系统管理员</h1><p>首次部署需要创建管理员账户。</p>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}${S.adminMasterKeyStatus === "missing" || S.adminMasterKeyStatus === "invalid" ? `<div class="mk-warn-banner" role="alert">检测到加密主密钥缺失或异常：现有普通用户 API 摘要认证仍可正常使用，但管理员查看/复制/新建/重置密钥已暂停，请先从受限备份恢复服务器主密钥。</div>` : ""}<label><span>用户名</span><input name="username" value="${esc(S.loginUser)}" autocomplete="username" minlength="3" maxlength="32" required></label><label><span>密码</span><span class="pw-wrap"><input name="password" type="password" autocomplete="new-password" minlength="10" required><button type="button" class="pw-toggle" onclick="togglePw(this)" title="显示密码" aria-label="显示密码">${svgIcon("eye")}</button></span></label><button class="primary full">完成初始化</button></form>`;
       $("initForm").onsubmit = submitInit;
       return;
     }
@@ -348,9 +354,14 @@
   window.logout = async function logout() {
     S.managingUser = null;
     S.adminUsers = [];
+  S.adminMasterKeyStatus = "ok";
+  S.resetKeyModal = null;
+  const _revealedKeys = new Map();
     S.userModal = null;
     S.keyRevealModal = null;
     S.userDeleteModal = null;
+    S.resetKeyModal = null;
+    _revealedKeys.clear();
     return _origLogout();
   };
 
@@ -572,17 +583,92 @@
     }
   };
 
-  window.resetUserKey = async function resetUserKey(userId) {
+  async function fetchUserKeyOnDemand(userId) {
+    return await api(`/api/admin/users/${enc(userId)}/key`);
+  }
+
+  window.toggleRevealUserKey = async function toggleRevealUserKey(userId) {
+    if (_revealedKeys.has(userId)) {
+      _revealedKeys.delete(userId);
+      render();
+      return;
+    }
+    try {
+      const data = await fetchUserKeyOnDemand(userId);
+      _revealedKeys.set(userId, data.apiKey);
+      render();
+    } catch (err) {
+      toast(err.message || "读取密钥失败", true);
+    }
+  };
+
+  window.copyUserApiKey = async function copyUserApiKey(userId) {
+    try {
+      const cached = _revealedKeys.get(userId);
+      const keyVal = cached || (await fetchUserKeyOnDemand(userId)).apiKey;
+      await writeClipboard(keyVal);
+      toast("已复制当前有效完整密钥");
+    } catch (err) {
+      toast(err.message || "复制密钥失败", true);
+    }
+  };
+
+  window.copyUserFullConfig = async function copyUserFullConfig(userId) {
+    try {
+      const data = await fetchUserKeyOnDemand(userId);
+      await writeClipboard(data.configText || `DXWP_URL=${location.origin}\nDXWP_API_KEY=${data.apiKey}\n`);
+      toast("已复制完整配置（包含敏感密钥，请妥善保管）");
+    } catch (err) {
+      toast(err.message || "复制完整配置失败", true);
+    }
+  };
+
+  window.copyModalFullConfig = async function copyModalFullConfig() {
+    const m = S.keyRevealModal;
+    if (!m || !m.apiKey) return;
+    try {
+      await writeClipboard(`DXWP_URL=${location.origin}\nDXWP_API_KEY=${m.apiKey}\n`);
+      toast("已复制完整配置（包含敏感密钥，请妥善保管）");
+    } catch (err) {
+      toast(err.message || "复制完整配置失败", true);
+    }
+  };
+
+  window.openResetKeyModal = function openResetKeyModal(userId) {
     const u = S.adminUsers.find((x) => x.id === userId);
     if (!u) return;
+    S.resetKeyModal = { id: u.id, username: u.username, busy: false, error: "" };
+    render();
+  };
+
+  window.closeResetKeyModal = function closeResetKeyModal() {
+    S.resetKeyModal = null;
+    render();
+  };
+
+  window.confirmResetUserKey = async function confirmResetUserKey() {
+    const m = S.resetKeyModal;
+    if (!m || m.busy) return;
+    m.busy = true;
+    m.error = "";
+    render();
     try {
-      const res = await api(`/api/admin/users/${enc(userId)}/reset-key`, { method: "POST", body: "{}" });
+      const res = await api(`/api/admin/users/${enc(m.id)}/reset-key`, { method: "POST", body: "{}" });
+      _revealedKeys.delete(m.id);
+      S.resetKeyModal = null;
       S.keyRevealModal = { title: "密钥已重置（旧密钥与旧会话已立即失效）", user: res.user, apiKey: res.apiKey };
-      toast(`已重置「${u.username}」的访问密钥`);
+      toast(`已重置「${m.username}」的访问密钥`);
       await refreshUsers();
     } catch (err) {
-      toast(err.message || "重置失败", true);
+      m.busy = false;
+      m.error = err.message || "重置失败";
+      render();
     }
+  };
+
+  // Backwards-compatible alias opening the secondary confirmation modal
+  window.resetUserKey = function resetUserKey(userId) {
+    openResetKeyModal(userId);
   };
 
   window.toggleUserDisabled = async function toggleUserDisabled(userId, nextDisabled) {
@@ -639,13 +725,40 @@
   function keyRevealModalHtml() {
     const m = S.keyRevealModal;
     if (!m) return "";
-    return `<div class="modal-backdrop" onclick="if(event.target===this)closeKeyRevealModal()"><div class="modal" id="keyRevealModal">${modalHeader(m.title, "closeKeyRevealModal()")}<p>用户：<b>${esc(m.user.username)}</b>（角色：普通用户）</p><div class="key-warn">完整访问密钥仅在此处显示一次，数据库仅保存哈希摘要。如遗忘请使用「重置密钥」重新生成。</div><div class="key-box" id="revealedApiKey">${esc(m.apiKey)}</div><div class="key-btn-grid"><button type="button" class="primary" onclick="copyPlainText(S.keyRevealModal.apiKey,'已复制完整访问密钥')">${svgIcon("key")}<span>复制密钥</span></button><button type="button" class="secondary" onclick="copyPlainText(location.origin,'已复制网盘地址')">${svgIcon("link")}<span>复制网盘地址</span></button><button type="button" class="secondary" onclick="downloadKeyConfig()">${svgIcon("download")}<span>下载凭据配置</span></button><button type="button" class="secondary" onclick="copyAiPromptForUser('${esc(m.user.id)}')">${svgIcon("terminal")}<span>复制 AI 使用说明</span></button></div><div class="modal-actions"><button type="button" class="secondary" onclick="closeKeyRevealModal()">我已保存，关闭</button></div></div></div>`;
+    return `<div class="modal-backdrop" onclick="if(event.target===this)closeKeyRevealModal()"><div class="modal" id="keyRevealModal">${modalHeader(m.title, "closeKeyRevealModal()")}<p>用户：<b>${esc(m.user.username)}</b>（角色：普通用户）</p><div class="key-warn">访问密钥已使用服务器主密钥加密保存，后续可随时在「用户管理」中查看或复制。完整配置包含敏感凭据，请妥善保管；「AI 使用说明」默认不含完整密钥。</div><div class="key-box" id="revealedApiKey">${esc(m.apiKey)}</div><div class="key-btn-grid"><button type="button" class="primary" onclick="copyPlainText(S.keyRevealModal.apiKey,'已复制完整访问密钥')">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="secondary" onclick="copyModalFullConfig()">${svgIcon("fileCode")}<span>复制完整配置（含密钥）</span></button><button type="button" class="secondary" onclick="downloadKeyConfig()">${svgIcon("download")}<span>下载凭据配置</span></button><button type="button" class="secondary" onclick="copyAiPromptForUser('${esc(m.user.id)}')">${svgIcon("terminal")}<span>复制 AI 使用说明</span></button></div><div class="modal-actions"><button type="button" class="secondary" onclick="closeKeyRevealModal()">关闭</button></div></div></div>`;
+  }
+
+  function resetKeyModalHtml() {
+    const m = S.resetKeyModal;
+    if (!m) return "";
+    return `<div class="modal-backdrop" onclick="if(event.target===this)closeResetKeyModal()"><div class="modal" id="resetKeyModal">${modalHeader(`重置访问密钥：${m.username}`, "closeResetKeyModal()")}${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ""}<div class="delete-summary"><div>确认重置普通用户「<b>${esc(m.username)}</b>」的访问密钥？</div><div>• 旧密钥与该用户当前登录会话将立即失效，进行中的分片上传会被取消。</div><div>• 该用户已有的文件、目录、公开分享链接与流量限额均保持不变。</div></div><div class="modal-actions"><button type="button" class="secondary" onclick="closeResetKeyModal()">取消</button><button type="button" class="primary danger-primary" ${m.busy ? "disabled" : ""} onclick="confirmResetUserKey()">${m.busy ? "重置中..." : "确认重置密钥"}</button></div></div></div>`;
   }
 
   function userDeleteModalHtml() {
     const m = S.userDeleteModal;
     if (!m) return "";
     return `<div class="modal-backdrop" onclick="if(event.target===this)closeDeleteUserModal()"><div class="modal" id="userDeleteModal">${modalHeader(`删除用户：${m.username}`, "closeDeleteUserModal()")}${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ""}<div class="delete-summary"><div>目标用户：<b>${esc(m.username)}</b></div><div>文件数量：<b>${m.fileCount}</b> 个 · 文件夹数量：<b>${m.folderCount}</b> 个</div><div>已用空间：<b>${fmtSize(m.usedBytes)}</b> · 进行中上传：<b>${m.activeUploads}</b> 个</div><div>删除后将立即清空该用户的密钥、登录会话、目录、文件与磁盘实体，且不可恢复。</div></div>${m.requiresConfirm ? `<label class="check-row"><input id="udConfirmCheck" type="checkbox"><span>我已确认彻底删除该用户及其全部数据</span></label>` : ""}<div class="modal-actions"><button type="button" class="secondary" onclick="closeDeleteUserModal()">取消</button><button type="button" class="primary danger-primary" onclick="confirmDeleteUser()">确认删除</button></div></div></div>`;
+  }
+
+  function userKeyStripHtml(u, compact = false) {
+    if (u.role === "admin" || !u.hasApiKey) return "";
+    const id = esc(u.id);
+    if (u.canViewKey) {
+      const revealed = _revealedKeys.get(u.id);
+      const masked = `${u.apiKeyPrefix || "dxwp_sk_"}••••••••`;
+      return `<div class="user-key-strip" data-key-strip="${id}">
+        <code class="user-key-code ${revealed ? "revealed" : ""}" data-key-display="${id}">${esc(revealed || masked)}</code>
+        <button type="button" class="key-mini-btn" onclick="toggleRevealUserKey('${id}')" title="${revealed ? "隐藏密钥" : "查看密钥"}" aria-label="${revealed ? "隐藏密钥" : "查看密钥"}">${svgIcon(revealed ? "eyeOff" : "eye")}<span>${revealed ? "隐藏" : "查看"}</span></button>
+        ${compact ? "" : `<button type="button" class="key-mini-btn blue" onclick="copyUserApiKey('${id}')" title="直接复制当前完整密钥">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="key-mini-btn amber" onclick="copyUserFullConfig('${id}')" title="复制完整配置（含敏感密钥，可直接写入 config.env）">${svgIcon("fileCode")}<span>复制配置</span></button>`}
+      </div>`;
+    }
+    if (u.keyDecryptState === "legacy_unencrypted") {
+      return `<div class="user-key-strip"><span class="key-legacy-tag" title="该历史密钥仅存校验摘要，可继续登录和 API 使用；如需随时查看请补录原密钥或重置密钥">历史摘要密钥（暂不可查看，可补录或重置）</span></div>`;
+    }
+    if (u.keyDecryptState === "master_key_missing" || u.keyDecryptState === "master_key_mismatch") {
+      return `<div class="user-key-strip"><span class="key-warn-tag" title="普通 API 摘要认证仍正常可用，但查看功能需先恢复正确的服务器加密主密钥">主密钥缺失/不匹配（查看不可用）</span></div>`;
+    }
+    return "";
   }
 
   function userRowHtml(u) {
@@ -655,14 +768,14 @@
     const expText = u.expiresAt ? fmtDate(u.expiresAt).slice(0, 10) : "永久";
     const lastText = u.lastUsedAt ? fmtDate(u.lastUsedAt) : "尚未使用";
     return `<tr data-user-id="${id}">
-      <td><div class="user-cell-name"><div><b>${esc(u.username)}</b><span class="role-tag ${isAdminRow ? "" : "user"}">${isAdminRow ? "管理员" : "普通用户"}</span></div><small title="${esc(u.note)}">${esc(u.note || (u.apiKeyPrefix ? `密钥前缀：${u.apiKeyPrefix}...` : "系统管理员"))}</small></div></td>
+      <td><div class="user-cell-name"><div><b>${esc(u.username)}</b><span class="role-tag ${isAdminRow ? "" : "user"}">${isAdminRow ? "管理员" : "普通用户"}</span></div><small title="${esc(u.note)}">${esc(u.note || (isAdminRow ? "系统管理员" : "普通用户"))}</small>${userKeyStripHtml(u, false)}</div></td>
       <td>${u.fileCount}</td>
       <td><b>${fmtSize(u.usedBytes)}</b> / ${quotaText}</td>
       <td><div class="user-cell-name"><small>创建：${fmtDate(u.createdAt)}</small><small>最近：${lastText}</small></div></td>
       <td>${expText}</td>
       <td>${statusBadgeHtml(u.status)}</td>
       <td><div class="user-actions">
-        ${!isAdminRow ? `<button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','drive')" title="进入该用户网盘">${svgIcon("drive")}<span>网盘</span></button><button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','imageHost')" title="进入该用户图床">${svgIcon("image")}<span>图床</span></button><span class="act-sep"></span><button type="button" class="act-btn blue" onclick="copyAiPromptForUser('${id}')" title="复制 AI 使用说明（不含完整密钥）">${svgIcon("terminal")}<span>AI说明</span></button><span class="act-sep"></span><button type="button" class="act-btn icon-only" onclick="openEditUserModal('${id}')" title="编辑用户" aria-label="编辑用户">${svgIcon("rename")}</button><button type="button" class="act-btn icon-only" onclick="resetUserKey('${id}')" title="重置密钥" aria-label="重置密钥">${svgIcon("key")}</button><button type="button" class="act-btn" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})" title="${u.disabled ? "启用用户" : "禁用用户"}">${u.disabled ? "启用" : "禁用"}</button><span class="act-sep"></span><button type="button" class="act-btn icon-only danger" onclick="openDeleteUserModal('${id}')" title="删除用户" aria-label="删除用户">${svgIcon("delete")}</button>` : `<button type="button" class="act-btn" onclick="goDrive()">进入我的网盘</button>`}
+        ${!isAdminRow ? `<button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','drive')" title="进入该用户网盘">${svgIcon("drive")}<span>网盘</span></button><button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','imageHost')" title="进入该用户图床">${svgIcon("image")}<span>图床</span></button><span class="act-sep"></span><button type="button" class="act-btn blue" onclick="copyAiPromptForUser('${id}')" title="复制 AI 使用说明（不含完整密钥）">${svgIcon("terminal")}<span>AI说明</span></button><span class="act-sep"></span><button type="button" class="act-btn icon-only" onclick="openEditUserModal('${id}')" title="编辑用户" aria-label="编辑用户">${svgIcon("rename")}</button><button type="button" class="act-btn icon-only" onclick="openResetKeyModal('${id}')" title="重置密钥（需二次确认）" aria-label="重置密钥">${svgIcon("key")}</button><button type="button" class="act-btn" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})" title="${u.disabled ? "启用用户" : "禁用用户"}">${u.disabled ? "启用" : "禁用"}</button><span class="act-sep"></span><button type="button" class="act-btn icon-only danger" onclick="openDeleteUserModal('${id}')" title="删除用户" aria-label="删除用户">${svgIcon("delete")}</button>` : `<button type="button" class="act-btn" onclick="goDrive()">进入我的网盘</button>`}
       </div></td>
     </tr>`;
   }
@@ -683,6 +796,7 @@
         <div><b>${esc(u.username)}</b><span class="role-tag ${isAdminRow ? "" : "user"}">${isAdminRow ? "管理员" : "普通用户"}</span><div style="font-size:12px;color:var(--muted);margin-top:2px">${esc(u.note || (u.apiKeyPrefix ? `${u.apiKeyPrefix}...` : ""))}</div></div>
         ${statusBadgeHtml(u.status)}
       </div>
+      ${userKeyStripHtml(u, true)}
       <div class="user-card-meta">
         <span>文件：${u.fileCount} 个</span>
         <span>空间：${fmtSize(u.usedBytes)} / ${quotaText}</span>
@@ -691,9 +805,10 @@
       </div>
       ${!isAdminRow ? `<div class="user-card-actions">
         <button type="button" class="blue" onclick="enterManagedUser('${id}','drive')">进入网盘</button>
+        ${u.canViewKey ? `<button type="button" class="blue" onclick="copyUserApiKey('${id}')">复制密钥</button><button type="button" onclick="copyUserFullConfig('${id}')" title="包含敏感密钥">复制配置(含密钥)</button>` : ""}
         <button type="button" class="blue" onclick="copyAiPromptForUser('${id}')">复制 AI 说明</button>
         <button type="button" onclick="openEditUserModal('${id}')">编辑</button>
-        <button type="button" onclick="resetUserKey('${id}')">重置密钥</button>
+        <button type="button" onclick="openResetKeyModal('${id}')">重置密钥</button>
         <button type="button" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})">${u.disabled ? "启用" : "禁用"}</button>
         <button type="button" class="danger" onclick="openDeleteUserModal('${id}')">删除</button>
       </div>` : ""}
@@ -706,7 +821,7 @@
     const diskPill = disk
       ? `<span class="disk-pill">服务器可上传余量：${fmtSize(disk.diskAvailableForUploadBytes)}（已安全预留 ${fmtSize(disk.diskSafetyReserveBytes)}）</span>`
       : "";
-    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("users")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>用户管理</h1><p class="muted">共 ${S.adminUsers.length} 个账户 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" onclick="refreshUsers()" title="刷新" aria-label="刷新">${svgIcon("refresh")}</button><button type="button" class="primary" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button></div></header>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<section class="users-toolbar"><button type="button" class="primary mobile-create-user" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button><input id="userSearchInput" class="search" placeholder="搜索用户名、备注或密钥前缀..." value="${esc(S.adminSearch)}">${diskPill}</section><div class="users-table-wrap"><table class="users-table"><thead><tr><th>用户与备注</th><th>文件数</th><th>已用 / 配额</th><th>创建与最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>${S.adminUsers.map(userRowHtml).join("")}</tbody></table></div><div class="users-cards">${S.adminUsers.map(userCardHtml).join("")}</div></section>${userModalHtml()}${keyRevealModalHtml()}${userDeleteModalHtml()}<div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
+    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("users")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>用户管理</h1><p class="muted">共 ${S.adminUsers.length} 个账户 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" onclick="refreshUsers()" title="刷新" aria-label="刷新">${svgIcon("refresh")}</button><button type="button" class="primary" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button></div></header>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<section class="users-toolbar"><button type="button" class="primary mobile-create-user" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button><input id="userSearchInput" class="search" placeholder="搜索用户名、备注或密钥前缀..." value="${esc(S.adminSearch)}">${diskPill}</section><div class="users-table-wrap"><table class="users-table"><thead><tr><th>用户与备注</th><th>文件数</th><th>已用 / 配额</th><th>创建与最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>${S.adminUsers.map(userRowHtml).join("")}</tbody></table></div><div class="users-cards">${S.adminUsers.map(userCardHtml).join("")}</div></section>${userModalHtml()}${keyRevealModalHtml()}${resetKeyModalHtml()}${userDeleteModalHtml()}<div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
     app.insertAdjacentHTML("afterbegin", drawerHtml("users"));
     document.querySelector(".work>header").insertAdjacentHTML("afterend", mobileHeader("用户管理", `共 ${S.adminUsers.length} 个账户`, "refreshUsers()", "users"));
 

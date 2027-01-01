@@ -364,7 +364,39 @@ def _safe_extract_tar(tf: tarfile.TarFile, dest: Path):
     tf.extractall(dest)
 
 
-def restore_backup(backup_path: str, target_dir: str, force: bool = False) -> dict:
+def export_master_key(data_dir: str, output_path: str) -> dict:
+    sys.path.insert(0, str(REPO_ROOT))
+    from dxwp.keystore import key_fingerprint, load_master_key, master_key_path
+
+    src_base = Path(data_dir).resolve()
+    kp = master_key_path(data_dir=src_base)
+    raw, kid = load_master_key(None, create_if_safe=False, data_dir=src_base)
+    if raw is None or not kp.is_file():
+        raise FileNotFoundError(f"加密主密钥不存在: {kp}")
+    out = Path(output_path).resolve()
+    if out == src_base or src_base in out.parents:
+        raise ValueError(f"主密钥备份输出路径不得位于源数据目录内部: {out}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    data = kp.read_bytes()
+    fd = os.open(str(tmp), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, out)
+    os.chmod(out, 0o600)
+    return {
+        "ok": True,
+        "output": str(out),
+        "keyId": kid,
+        "fileSha256": sha256_file(out),
+        "notice": "该文件包含独立加密主密钥，请与普通源码 Bundle 及常规数据备份分开离线保存。",
+    }
+
+
+def restore_backup(backup_path: str, target_dir: str, force: bool = False, master_key_file: str = None) -> dict:
     archive = Path(backup_path).resolve()
     target = Path(target_dir).resolve()
     if not archive.is_file():
@@ -470,12 +502,58 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False) -> di
         finally:
             conn.close()
 
+        # Optional independent master key restoration & decryption self-check
+        sys.path.insert(0, str(REPO_ROOT))
+        from dxwp.keystore import decrypt_user_api_key, key_fingerprint, load_master_key, master_key_path
+
+        mk_restored = False
+        mk_key_id = None
+        verified_enc_keys = 0
+        has_enc_users = False
+        conn_mk = sqlite3.connect(str(target_db))
+        conn_mk.row_factory = sqlite3.Row
+        try:
+            ucols = {r["name"] for r in conn_mk.execute("PRAGMA table_info(users)").fetchall()}
+            enc_rows = []
+            if "api_key_encrypted" in ucols:
+                enc_rows = conn_mk.execute(
+                    "SELECT id, api_key_hash, api_key_encrypted, api_key_key_id FROM users WHERE api_key_encrypted IS NOT NULL AND api_key_encrypted != ''"
+                ).fetchall()
+                has_enc_users = len(enc_rows) > 0
+            if master_key_file:
+                src_mk = Path(master_key_file).resolve()
+                if not src_mk.is_file():
+                    raise FileNotFoundError(f"指定的主密钥文件不存在: {src_mk}")
+                dst_mk = master_key_path(data_dir=target)
+                dst_mk.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.chmod(dst_mk.parent, 0o700)
+                fd = os.open(str(dst_mk), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+                try:
+                    os.write(fd, src_mk.read_bytes())
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.chmod(dst_mk, 0o600)
+                raw_mk, mk_key_id = load_master_key(conn_mk, create_if_safe=False, data_dir=target)
+                if raw_mk is None:
+                    raise RuntimeError("恢复后的主密钥无法读取")
+                for er in enc_rows:
+                    decrypt_user_api_key(conn_mk, er["id"], er["api_key_hash"] or "", er["api_key_encrypted"], data_dir=target)
+                    verified_enc_keys += 1
+                mk_restored = True
+        finally:
+            conn_mk.close()
+
         return {
             "ok": True,
             "targetDir": str(target),
             "restoredCounts": restored_counts,
             "verifiedFiles": len(manifest.get("files", [])),
             "schemaUserVersion": uv,
+            "hasEncryptedUserKeys": has_enc_users,
+            "masterKeyRestored": mk_restored,
+            "masterKeyId": mk_key_id,
+            "verifiedEncryptedKeys": verified_enc_keys,
         }
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -495,7 +573,12 @@ def main():
     p_rs = sub.add_parser("restore", help="校验 SHA256 并安全恢复至目标数据目录")
     p_rs.add_argument("--backup", required=True, help="备份归档路径（自动识别 .tar / .tar.gz）")
     p_rs.add_argument("--target-dir", required=True, help="恢复目标目录（默认必须为空目录）")
+    p_rs.add_argument("--master-key-file", default=None, help="可选：独立主密钥备份文件路径（用于同步恢复可查看密钥能力）")
     p_rs.add_argument("--force", action="store_true", help="允许清空并覆盖非空目标目录（高风险，需确认已停服）")
+
+    p_mk = sub.add_parser("export-master-key", help="单独导出受限 0600 加密主密钥恢复材料（与常规备份分离）")
+    p_mk.add_argument("--data-dir", required=True, help="源数据目录")
+    p_mk.add_argument("--output", required=True, help="主密钥备份输出路径（不得位于数据目录内）")
 
     args = parser.parse_args()
     if args.cmd == "backup":
@@ -506,8 +589,10 @@ def main():
             compression=args.compression,
             low_priority=not args.no_low_priority,
         )
+    elif args.cmd == "export-master-key":
+        res = export_master_key(args.data_dir, args.output)
     else:
-        res = restore_backup(args.backup, args.target_dir, force=args.force)
+        res = restore_backup(args.backup, args.target_dir, force=args.force, master_key_file=args.master_key_file)
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 

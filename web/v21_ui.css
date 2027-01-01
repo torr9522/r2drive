@@ -89,3 +89,21 @@ button.mobile-create-user{display:none}
 }
 
 .task-tail{display:inline-flex;align-items:center;gap:6px}
+/* v2.1.0-rc.3 viewable user API key strip & master key notice */
+.mk-warn-banner{display:flex;align-items:center;gap:8px;padding:10px 14px;margin-bottom:14px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px;color:#92400e;font-size:12px;font-weight:600}
+.user-key-strip{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:5px}
+.user-key-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;padding:2px 7px;border-radius:5px;background:#f1f5f9;border:1px solid #e2e8f0;color:#334155;max-width:290px;overflow-x:auto;white-space:nowrap;user-select:all}
+.user-key-code.revealed{background:#eff6ff;border-color:#bfdbfe;color:#1e3a8a}
+.key-mini-btn{height:24px;padding:0 7px;border-radius:5px;border:1px solid #e2e8f0;background:#fff;color:#475569;font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;cursor:pointer}
+.key-mini-btn:hover{background:#f8fafc;color:var(--text);border-color:#cbd5e1}
+.key-mini-btn.blue{color:var(--accent);border-color:#bfdbfe;background:#eff6ff}
+.key-mini-btn.blue:hover{background:#dbeafe}
+.key-mini-btn.amber{color:#b45309;border-color:#fde68a;background:#fffbeb}
+.key-mini-btn.amber:hover{background:#fef3c7}
+.key-mini-btn svg{width:13px;height:13px;flex:none}
+.key-legacy-tag{font-size:11px;color:#64748b;background:#f1f5f9;padding:2px 7px;border-radius:5px}
+.key-warn-tag{font-size:11px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;padding:2px 7px;border-radius:5px}
+.user-cell-name{max-width:340px}
+@media(max-width:920px){
+  .user-key-code{max-width:100%;word-break:break-all;white-space:normal}
+}
