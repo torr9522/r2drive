@@ -200,38 +200,20 @@ SQLite 自 `v2.0.0` 起引入事务化幂等 `schema_migrations` 表与 `PRAGMA 
   - 真实物理 iPhone / Android 手机未接通，保持标注 `NOT_TESTED_NO_DEVICE`
 
 
-## 本地已验收候选基线（v2.1.0-rc.1，未发布）
+## 正式发布基线（v2.1.0）
 
-- 候选版本标识：`v2.1.0-rc.2`（继承 `v2.1.0-rc.1` / `freeze/dx-wp-v2.1.0-local-accepted`；尚未合并 `main`，尚未推送 GitHub，尚未打 `v2.1.0` 正式 Tag）
-- 研发分支：`codex/dx-wp-v2.1.0-rc2-hardening`
-- 改造前本地冻结分支：`freeze/dx-wp-v2.0.0-before-multiuser`（指向 `7de27b054adb93d0ca2d53c90bc6fc90c63a848a`）
-- rc.1 冻结分支：`freeze/dx-wp-v2.1.0-local-accepted`（指向 `75a0bef21fb130bb0eedeb6e55a4f33167ba0a0d`）
-- rc.2 最终本地冻结分支：`freeze/dx-wp-v2.1.0-rc2-accepted`
-- 数据库版本：`PRAGMA user_version = 5`，`schema_migrations = [1, 2, 3, 4, 5]`
-- 独立测试环境状态：已部署精确候选 Commit，保留测试管理员、原测试文件与 1 个演示普通用户，只读巡检 `tools/dxwp_audit.py` 报告 `0` 项异常；两台生产服务器与 GitHub 远程仓库完全未触碰。
+- 正式应用与 CLI 版本：**`v2.1.0`**（`APP_VERSION = "v2.1.0"`、`CLI_VERSION = "2.1.0"`、`docs/openapi.yaml` `version: 2.1.0`）
+- 历史正式 Tag 完整保留：`v1.9.1`、`v2.0.0`（`3b4bc3c94645b191a5249dceae4efd5fd496e2db`）
+- 候选冻结历史完整保留：`freeze/dx-wp-v2.0.0-before-multiuser`、`freeze/dx-wp-v2.1.0-local-accepted`（rc.1）、`freeze/dx-wp-v2.1.0-rc2-accepted`（rc.2）、`freeze/dx-wp-v2.1.0-rc3-accepted`（rc.3）、`freeze/dx-wp-v2.1.0-rc4-accepted`（rc.4）、`freeze/dx-wp-v2.1.0-release-ready`
+- 数据库结构：`schema_migrations` v6（`PRAGMA user_version = 6`，支持从 `v2.0.0` Schema v4 无损幂等升级 `v4 -> v5 -> v6`）
+- 服务端依赖：`requirements.txt`（`python-multipart>=0.0.20,<0.1`、`cryptography>=42.0.0,<47.0`）
+- 核心新增能力：轻量双角色多用户、统一「密钥管理」弹窗与简化用户列表、AES-256-GCM 独立主密钥加密保存可查看密钥、纯密钥 `<用户名>.env` 下载、`/api/v1/` 匿名只读 Markdown/OpenAPI 文档入口、极简双模式 AI 提示词、零依赖 `dxwp` CLI `2.1.0`、单 `.part` 顺序分片断点续传、History API 状态路由与多标签页隔离、网盘/图床局部刷新、`tools/dxwp_backup.py --mode full` 单归档完整迁移备份。
+- 正式发布前验收门禁：28/28 Python 单元测试、34/34 真实 Windows Google Chrome 统一密钥管理验收、4 轮独立黑盒 AI 验收、全新安装预演、`v2.0.0 -> v2.1.0` 无损升级与回滚预演、单归档完整迁移空白恢复预演全绿。
 
-## 本地已验收最新候选基线（v2.1.0-rc.3，未发布）
+### 历史候选演进摘要（rc.1 – rc.4）
 
-- 候选版本标识：`v2.1.0-rc.3`（继承 `v2.1.0-rc.2` / `freeze/dx-wp-v2.1.0-rc2-accepted`；尚未合并 `main`，尚未推送 GitHub，尚未发布 `v2.1.0` 正式 Tag）
-- 研发分支：`codex/dx-wp-v2.1.0-rc3-viewable-keys`
-- rc.3 最终本地冻结分支：`freeze/dx-wp-v2.1.0-rc3-accepted`
-- 历史冻结分支完整保留：
-  - `freeze/dx-wp-v2.0.0-before-multiuser`
-  - `freeze/dx-wp-v2.1.0-local-accepted`（rc.1，`75a0bef21fb130bb0eedeb6e55a4f33167ba0a0d`）
-  - `freeze/dx-wp-v2.1.0-rc2-accepted`（rc.2，`aa749f28022b8d94440836fded667f8a5b74308e`）
-- 数据库结构：`schema_migrations` v6（`PRAGMA user_version = 6`，新增 `users.api_key_encrypted`、`users.api_key_key_id`）
-- 新增运行依赖：`cryptography>=42.0.0,<47.0`（188 与 192 虚拟环境均已安装）
-- 测试服务器（`192.255.175.132` / `https://mgwp.68362596.xyz/`）：
-  - 服务状态：`r2-drive=active`、`caddy=active`、`dxwp_audit.py` `totalIssues=0`
-  - 独立主密钥备份：`192:/root/r2-drive-backups/dxwp-master-key-192.key`（`0600`，`keyId=05449a878282`，与源码 Git Bundle 严格分离）
-  - 数据状态：完整保留原有管理员 `r2testadmin`、历史摘要用户 `demo-ai`（`key_version=2`，未自动重置）与全部 3 个既有文件
-- 生产服务器与 GitHub 状态：`43.161.235.65`（`wp.68362596.xyz`）、`149.248.38.208`（`mgwp1.68362596.xyz`）及 GitHub 远程仓库本轮保持 **0 写入、0 触碰**。
-
-## 本地已验收最新候选基线（v2.1.0-rc.4，未发布）
-
-- 候选版本标识：`v2.1.0-rc.4`（继承 `v2.1.0-rc.3` / `freeze/dx-wp-v2.1.0-rc3-accepted`；尚未合并 `main`，尚未推送 GitHub，尚未发布 `v2.1.0` 正式 Tag）
-- 研发分支：`codex/dx-wp-v2.1.0-rc4-ai-integration`
-- rc.4 最终本地冻结分支：`freeze/dx-wp-v2.1.0-rc4-accepted`
-- 历史冻结分支完整保留：`freeze/dx-wp-v2.0.0-before-multiuser`、`freeze/dx-wp-v2.1.0-local-accepted`（rc.1）、`freeze/dx-wp-v2.1.0-rc2-accepted`（rc.2）、`freeze/dx-wp-v2.1.0-rc3-accepted`（rc.3）
-- 自动化测试基线：28/28 Python 单元与集成测试通过 + `tests/browser/rc4_chrome_30point_acceptance.mjs` 参数化入库 + 4 轮独立黑盒 AI 验收全首次通过
-- 下一轮正式发布注意事项：推送开发分支并合并 `main` 后按既定版本规则发布 `v2.1.0` annotated Tag 与 Release；升级生产前务必先停服冷备并使用 `--mode full` 生成完整迁移归档。
+- **rc.1**（`75a0bef2` / `freeze/dx-wp-v2.1.0-local-accepted`）：`dxwp/` 模块化拆分、Schema v5 多用户、`/api/v1/*`、断点续传、CLI 初版与低资源压测。
+- **rc.2**（`aa749f28` / `freeze/dx-wp-v2.1.0-rc2-accepted`）：登录密钥与分享生命周期解耦（ADR-0023）、1 GiB 公网三端传输实测、18 场景备份加固。
+- **rc.3**（`c573dcfb` / `freeze/dx-wp-v2.1.0-rc3-accepted`）：Schema v6 AES-256-GCM 可查看密钥（ADR-0024）、History API 路由与多标签页隔离（ADR-0025）、局部刷新。
+- **rc.4**（`4453c20b` / `freeze/dx-wp-v2.1.0-rc4-accepted`）：`/api/v1/` 匿名只读文档、纯密钥 ENV 下载与极简 AI 提示词（ADR-0026）、`--mode full` 单归档完整迁移备份（ADR-0027）。
+- **release-ready**（`2b722eb0` / `freeze/dx-wp-v2.1.0-release-ready`）：统一「密钥管理」弹窗、简化用户列表与移动端卡片、34 项真实 Chrome 验收全绿。

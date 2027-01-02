@@ -177,7 +177,7 @@ fetch_source() {
 
 validate_version_name() {
     if [ -n "$REQUESTED_VERSION" ] && [[ ! "$REQUESTED_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        fail "版本必须是正式版本 tag（例如 v2.0.0），不接受 RC、alpha、beta 或 dev tag：$REQUESTED_VERSION"
+        fail "版本必须是正式版本 tag（例如 v2.1.0），不接受 RC、alpha、beta 或 dev tag：$REQUESTED_VERSION"
     fi
 }
 
@@ -345,7 +345,8 @@ install_systemd_service() {
         render_service_file "$service_path"
     fi
     run systemctl daemon-reload
-    run systemctl enable --now "$SERVICE_NAME"
+    run systemctl enable "$SERVICE_NAME"
+    run systemctl restart "$SERVICE_NAME"
 }
 
 init_data_dir() {

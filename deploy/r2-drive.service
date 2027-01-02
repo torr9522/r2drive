@@ -1,5 +1,5 @@
 [Unit]
-Description=R2 Drive VPS
+Description=dx-wp Personal Cloud Drive (R2 Drive)
 After=network-online.target
 Wants=network-online.target
 
@@ -14,16 +14,17 @@ Environment=R2_DRIVE_HOST=127.0.0.1
 Environment=R2_DRIVE_PORT=8090
 ExecStart=/opt/r2-drive/.venv/bin/python /opt/r2-drive/app.py
 Restart=always
-RestartSec=3
+RestartSec=2
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/r2-drive/data
-MemoryHigh=256M
+MemoryHigh=384M
 MemoryMax=512M
-IOWeight=200
+TasksMax=64
+IOWeight=50
 
 [Install]
 WantedBy=multi-user.target

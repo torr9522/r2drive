@@ -17,7 +17,7 @@ def env_float(name, default, minimum=0.0, maximum=1.0):
         return default
 
 
-APP_VERSION = "v2.1.0-rc.4"
+APP_VERSION = "v2.1.0"
 SOURCE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_DIR = os.environ.get("R2_DRIVE_DATA", "/opt/r2-drive/data")
 DB_PATH = os.path.join(BASE_DIR, "drive.sqlite3")

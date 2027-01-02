@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: dx-wp Private Drive API
-  version: 2.1.0-rc.4
+  version: 2.1.0
   description: >
     Public user-scoped REST API (v1) for dx-wp personal cloud drive.
     Designed for direct REST / curl usage and optional resumable CLI transfers with

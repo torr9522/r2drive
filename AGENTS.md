@@ -99,32 +99,21 @@ python3 -m venv .venv
 
 完整流程见 `docs/RELEASE_PROCESS.md`。
 
-## v2.1.0-rc.1 本地候选基线与新增契约
+## v2.1.0 正式基线与核心契约
 
-- 当前远程正式基线保持 `v2.0.0`（`v2.0.0^{}` = `3b4bc3c94645b191a5249dceae4efd5fd496e2db`）不变。
-- 本地已验收候选分支为 `codex/dx-wp-v2.1.0-multiuser-ai`（冻结分支 `freeze/dx-wp-v2.1.0-local-accepted`，未推送、未打 `v2.1.0` 正式 Tag），数据库结构升级至 `schema_migrations` v5。
-- 模块化目录：`dxwp/`（`config.py`、`db.py`、`errors.py`、`security.py`、`server.py`、`utils.py`、`auth.py`、`storage.py`、`admin_api.py`、`api_v1.py`）、`web/`（`v21_ui.css`、`v21_ui.js`）、`client/dxwp.py`、`docs/openapi.yaml`；`app.py` 保持兼容启动入口，服务器仍仅依赖 `python-multipart`。
+- 当前正式应用与 CLI 版本为 **`v2.1.0`**（数据库结构 `schema_migrations` v6 / `PRAGMA user_version = 6`，历史正式 Tag `v1.9.1`、`v2.0.0` 保持不变）。
+- 模块化目录：`dxwp/`（`config.py`、`db.py`、`errors.py`、`security.py`、`server.py`、`utils.py`、`auth.py`、`keystore.py`、`storage.py`、`admin_api.py`、`api_v1.py`、`api_docs.py`）、`web/`（`v21_ui.css`、`v21_ui.js`）、`client/dxwp.py`、`docs/openapi.yaml`；`app.py` 保持兼容启动入口；服务端依赖 `python-multipart` 与 `cryptography`。
 
-### v2.1 新增不可破坏的契约
+### v2.1.0 不可破坏的稳定契约
 
 - 仅允许 `admin` 与 `user` 两种角色；严禁开放匿名自助注册。
-- API 密钥使用 `dxwp_sk_` + 256 位随机熵，数据库仅保存 SHA-256 哈希与前缀；任何日志、API 列表与「AI 使用说明」模板均不得回显完整密钥。
+- API 密钥使用 `dxwp_sk_` + 256 位随机熵，数据库保存 `api_key_hash`（SHA-256 校验摘要）、`api_key_prefix` 及 AES-256-GCM 密文（`api_key_encrypted` / `api_key_key_id`，由独立 `0600` 主密钥 `<data_dir>/secrets/master.key` 加密）。
+- 严禁将主密钥或用户明文密钥写入源码、Git、URL、`localStorage`/`sessionStorage` 或日志；严禁在主密钥缺失时静默生成新主密钥覆盖旧数据；普通 API 认证继续走 `api_key_hash` 摘要校验，`/api/admin/users` 列表严禁批量返回明文密钥，仅管理员通过 `GET /api/admin/users/<id>/key`（`Cache-Control: no-store`）按需读取单用户密钥，且关闭「密钥管理」弹窗或退出登录后立即清理前端明文引用。
 - 管理员跨用户操作必须显式通过 `X-Target-User` 请求头（或下载路由 `userId` 参数），严禁切换或覆盖管理员自身 Cookie 会话。
 - 新建网盘文件与目录必须默认 `is_public=0`；图床保持 `is_public=1`；历史公开目录仅向匿名访客展示活跃归属者且 `is_public=1` 的子项。
 - 登录密钥与公开分享生命周期解耦（ADR-0023）：重置密钥仅吊销旧密钥与旧会话，保持原有公开分享链接、Token 与统计不变；禁用/到期暂停公开分享访问且不破坏 Token，重新启用或延期后可恢复（显式取消的分享永不复活，旧会话永不复活）；删除用户彻底吊销并清理全部数据。
 - 分片上传仅允许单 `.part` 顺序偏移量写入（1× 磁盘占用），受用户配额和全局磁盘安全预留双重约束。
-- 备份工具 `tools/dxwp_backup.py` 保持严格手动触发，禁止安装 cron 或 systemd timer。
-
-### v2.1.0-rc.3 新增硬性契约
-
-- 本地最新冻结候选分支为 `freeze/dx-wp-v2.1.0-rc3-accepted`（研发分支 `codex/dx-wp-v2.1.0-rc3-viewable-keys`，数据库升级至 `schema_migrations` v6，暂未推送 GitHub 或发布 `v2.1.0` 正式 Tag）。
-- `users` 表新增 `api_key_encrypted` / `api_key_key_id`，使用独立主密钥文件（`<data_dir>/secrets/master.key`，权限 `0600`）以 AES-256-GCM 加密；严禁将主密钥写入源码、Git 或普通数据归档包，严禁在主密钥缺失时静默生成新主密钥覆盖旧数据。
-- 普通 API 认证继续走 `api_key_hash` 摘要校验，`/api/admin/users` 列表接口严禁返回明文密钥；仅管理员可通过 `GET /api/admin/users/<id>/key`（`Cache-Control: no-store`）按需读取。
-- 导航状态单一真相源为标签页独立 URL（History API），严禁将 `managingUser` 或当前目录写入全局共享 `localStorage`，严禁在 URL 中携带任何密钥/密码/Token。
-
-### v2.1.0-rc.4 新增硬性契约
-
-- 本地最新冻结候选分支为 `freeze/dx-wp-v2.1.0-rc4-accepted`（研发分支 `codex/dx-wp-v2.1.0-rc4-ai-integration`，应用与 CLI 版本 `v2.1.0-rc.4`，Schema v6，暂未推送 GitHub 或发布 `v2.1.0` 正式 Tag）。
+- 导航状态单一真相源为标签页独立 URL（History API），严禁将 `managingUser` 或当前目录写入全局共享 `localStorage`。
 - `/api/v1`、`/api/v1/`、`/api/v1/openapi.yaml`、`/api/v1/openapi.json`、`/api/v1/llms.txt` 为严格的 `GET/HEAD` 匿名只读文档白名单，严禁包含管理员接口、真实用户名、密钥或内部路径，且绝不放松其他 `/api/v1/*` 私有接口的 Bearer 鉴权。
 - `GET /api/admin/users/<id>/key.env` 仅管理员可访问（`no-store`、`noindex`），输出严格为 UTF-8 无 BOM 的单行原始 Key（无变量名、无换行、无空格）。
-- `tools/dxwp_backup.py backup --mode full` 生成包含 `secrets/master.key` 的单一 `0600` 高敏感迁移归档，严禁提交 Git 或公开暴露；源码恢复使用 Git Bundle，业务与主密钥恢复使用 `--mode full` 完整迁移归档。
+- `tools/dxwp_backup.py` 保持严格手动触发，禁止安装 cron 或 systemd timer；`--mode full` 生成包含 `secrets/master.key` 的单一 `0600` 高敏感迁移归档，严禁提交 Git 或公开暴露。
