@@ -117,3 +117,9 @@ python3 -m venv .venv
 - `/api/v1`、`/api/v1/`、`/api/v1/openapi.yaml`、`/api/v1/openapi.json`、`/api/v1/llms.txt` 为严格的 `GET/HEAD` 匿名只读文档白名单，严禁包含管理员接口、真实用户名、密钥或内部路径，且绝不放松其他 `/api/v1/*` 私有接口的 Bearer 鉴权。
 - `GET /api/admin/users/<id>/key.env` 仅管理员可访问（`no-store`、`noindex`），输出严格为 UTF-8 无 BOM 的单行原始 Key（无变量名、无换行、无空格）。
 - `tools/dxwp_backup.py` 保持严格手动触发，禁止安装 cron 或 systemd timer；`--mode full` 生成包含 `secrets/master.key` 的单一 `0600` 高敏感迁移归档，严禁提交 Git 或公开暴露。
+
+
+## v2.2.0 容量与架构基线补充
+- 当前正式目标版本：`v2.2.0`（SQLite Schema `v7`，新增 `app_settings` 表）。
+- 单文件默认无固定上限（`singleFileUnlimited=true`），动态受服务器磁盘安全预留（`max(512 MiB, 5%)`）、普通用户配额与管理员可选自定义上限（`/settings/storage`）三重约束。
+- 详细决策见 [ADR-0028](docs/decisions/ADR-0028-unlimited-file-size-and-dynamic-capacity.md) 与 [docs/RESEARCH_V2_2.md](docs/RESEARCH_V2_2.md)。

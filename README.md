@@ -2,9 +2,9 @@
 
 `dx-wp`（原名 R2 Drive Personal Edition，GitHub 仓库与运行层保持 `torr9522/r2drive` / `r2-drive` 兼容）是面向个人自托管的轻量多用户私人网盘、图床与 AI 文件中转平台。它使用原生浏览器前端、统一内联线性 SVG 设计系统、Python HTTP 服务、SQLite 元数据和本地文件系统，不依赖前端构建链或外部 CDN。
 
-当前正式版本为 **v2.1.0**（完整兼容 `v2.0.0` 及 `v1.9.1` 历史数据库、文件实体与公开分享链接）。正式安装脚本默认选择远程最新的 `vX.Y.Z` annotated tag，不直接部署 `main`。
+当前正式版本为 **v2.2.0**（完整兼容 `v2.0.0` 及 `v1.9.1` 历史数据库、文件实体与公开分享链接）。正式安装脚本默认选择远程最新的 `vX.Y.Z` annotated tag，不直接部署 `main`。
 
-## 核心能力（v2.1.0）
+## 核心能力（v2.2.0）
 
 - **轻量双角色多用户与统一密钥管理**：仅保留 `admin` 与 `user` 两种身份，不开放公众注册；管理员可创建、编辑、禁用/启用、设置空间配额与有效期、删除普通用户，通过显式 `X-Target-User` 跨用户视角管理任意用户网盘与图床（不冒充会话），并通过统一的「密钥管理」弹窗按需查看/隐藏、随时复制当前有效密钥、下载纯密钥 `<用户名>.env` 文件、一键复制极简 AI 接入提示词（含 Key / ENV 文件双模式）、复制 CLI 配置与 API 地址，以及二次确认独立重置密钥。
 - **AI 极简接入与公开只读 API 文档**：`GET /api/v1/` 同时作为面向 AI 与开发者的 UTF-8 Markdown 操作文档入口（`?format=json` 返回发现清单，并提供公开 `openapi.yaml`、`openapi.json`、`llms.txt`）；严格匿名只读白名单，所有私有业务接口保持独立 Bearer Token 鉴权。
@@ -44,7 +44,7 @@ python app.py
 bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/install.sh)
 ```
 
-不传版本时安装脚本自动选择远程最新正式 annotated tag（当前为 `v2.1.0`）；也可以显式传入 `v2.1.0`。共享 Caddy、存在 `x-ui` / `Xray` 或已有站点的服务器请先阅读[部署指南](docs/DEPLOYMENT.md)，并按需使用 `R2_DRIVE_SKIP_CADDY=1` 与 `R2_DRIVE_PORT=<空闲端口>` 安全共存。
+不传版本时安装脚本自动选择远程最新正式 annotated tag（当前为 `v2.2.0`）；也可以显式传入 `v2.2.0`。共享 Caddy、存在 `x-ui` / `Xray` 或已有站点的服务器请先阅读[部署指南](docs/DEPLOYMENT.md)，并按需使用 `R2_DRIVE_SKIP_CADDY=1` 与 `R2_DRIVE_PORT=<空闲端口>` 安全共存。
 
 ## 文档入口
 
@@ -57,3 +57,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/torr9522/r2drive/main/instal
 - [变更日志](CHANGELOG.md)、[开发历史](docs/DEVELOPMENT_HISTORY.md)与[技术决策](docs/TECHNICAL_DECISIONS.md)
 
 开始修改前请阅读 [AGENTS.md](AGENTS.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。兼容路径、数据库 ID、分享 Token、密钥存储契约与上传队列行为均属于稳定契约。
+
+
+## v2.2.0 新增能力
+
+- **默认不限制单文件大小**：取消历史 10 GiB 硬编码上限，由服务器实时可用磁盘空间（扣除安全预留与进行中上传预留）和普通用户个人配额动态决定可上传容量；更换更大容量服务器后自动生效，无需修改源码。
+- **管理员「存储设置」（`/settings/storage`）**：展示服务器总磁盘/已用/剩余/安全预留/进行中上传/当前可上传空间（清晰区分 dx-wp 网盘/图床占用与服务器其他占用），支持免重启实时切换「不限制单文件大小（默认）」或「自定义单文件大小上限（MiB/GiB/TiB）」。
+- **统一容量与 API/CLI 一致性**：`GET /api/v1/storage`、`/api/stats`、`/api/v1/` 公开文档、OpenAPI 3.1 与官方 CLI `dxwp.py 2.2.0` 完全同步，精确区分 `FILE_TOO_LARGE`、`DIRECT_UPLOAD_TOO_LARGE`、`QUOTA_EXCEEDED` 与 `INSUFFICIENT_STORAGE`。
+- **兼容性与安装脚本加固**：修复 `install.sh` 自定义 `R2_DRIVE_APP_DIR` 的 `systemd-analyze verify` 校验；兼容 Debian 11 Python 3.9 `python-multipart 0.0.20`；支持 `Upload-Chunk-SHA256` 服务端分片校验与 `ENOSPC` 精确回滚。

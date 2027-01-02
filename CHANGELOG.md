@@ -2,6 +2,16 @@
 
 本项目采用 `v主版本.次版本.补丁版本` 版本进位规则：次版本达到 `9` 后，下一次功能升级直接进位主版本并归零次版本（例如 `v1.9.1 -> v2.0.0`），同时保持对历史数据库、文件实体、账号与分享链接的向后兼容。
 
+## v2.2.0 (2027-01-02)
+
+### 核心升级
+- **默认不限制单文件大小**：取消默认 10 GiB 固定上限；`R2_DRIVE_MAX_UPLOAD_BYTES` 未设置或为 `0` 时表示不限制，显式设为正整数时作为运维级硬上限，非法值启动即报错。
+- **统一动态容量管理（Schema v7）**：新增 `app_settings` 表持久化管理员单文件限制；`dxwp/storage.py` 统一实现 `compute_upload_capacity()` 与 `check_upload_capacity()`，每次动态读取 `shutil.disk_usage(BASE_DIR)`，实时扣除安全预留（默认 `max(512 MiB, 5%)`）与并发上传未落盘余量。
+- **管理员「存储设置」界面（`/settings/storage`）**：新增仅管理员可见的侧边栏与移动端抽屉入口，提供服务器磁盘概况、dx-wp 占用拆分与免重启即时生效的单文件大小限制配置，完整支持刷新、浏览器前进后退与权限隔离。
+- **分片上传与直传保护解耦**：单次 multipart 直传新增独立技术保护上限 `R2_DRIVE_MAX_DIRECT_UPLOAD_BYTES`（默认 256 MiB，含 1 MiB 表单头余量，落盘前预检）；大文件通过 `/api/v1/uploads` 与 `/api/drive/uploads` 恒定 O(1) 内存流式分片续传，新增 `Upload-Chunk-SHA256` 服务端校验与 `ENOSPC` 回滚（507）。
+- **API、文档与 CLI 同步**：更新 `/api/v1/` 公开 Markdown/JSON 文档、OpenAPI 3.1 与 `client/dxwp.py`（`2.2.0`，默认 `--timeout 300`），精确区分单文件上限 / 用户配额 / 服务器磁盘余量不足。
+- **兼容性与安装修复**：修复 `install.sh` 自定义 `R2_DRIVE_APP_DIR` 下 `verify_service()` 校验失败问题；所有 multipart 入口兼容 Debian 11 Python 3.9 `python-multipart 0.0.20` 缺少 `File.content_type` 的情形。
+
 ## [v2.1.0] - 2027-01-02
 
 > 经过 `v2.1.0-rc.1` 至 `v2.1.0-rc.4` 连续研发、1 GiB 公网三端传输实测、4 轮无历史上下文独立黑盒 AI 验收以及统一「密钥管理」弹窗 34 项真实 Chrome 验收后正式发布；完整兼容 `v2.0.0` 无损原地升级（Schema `v4 -> v5 -> v6`）。

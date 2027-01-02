@@ -96,3 +96,8 @@ git rev-parse 'vX.Y.Z^{}'
 - 生产升级状态：原生产实例升级等待补齐专属生产 SSH 与管理员凭据；新生产实例部署待原生产升级验收通过后推进
 - Tag 后的发布交接文档提交仅进入 `main`，未移动 `v2.0.0` Tag
 
+
+
+## v2.2.0 发布记录（2027-01-02）
+- 遵循用户自定义进位规则：`v2.1.0 -> v2.2.0`（功能升级）。
+- 发布前完整冻结 `freeze/dx-wp-v2.2.0-accepted`，推送分支后 fast-forward `main` 并创建 Annotated Tag `v2.2.0` 与 GitHub Release `dx-wp v2.2.0`（附 `dxwp.py` 及 `dxwp.py.sha256`）。

@@ -179,3 +179,11 @@ node tests/dx_wp_design_acceptance.mjs
   - 生产站：管理员登录、统一密钥管理弹窗、普通用户全流程、跨用户多级目录 F5 与局部刷新、跨服务器小文件上传与 Windows Chrome 下载三端 SHA-256 一致、分享生命周期解耦及 375/390/430 移动端全绿（`pageErrors=0`）。
 - **公网全新安装与升级预演**：全新公网 Clone 28/28 通过；未修改 `install.sh` 真实联网一键安装自动解析 `v2.1.0` 并启动运行；`v2.0.0 -> v2.1.0` 升级、回滚与单归档空白恢复全部通过。
 - **物理真机覆盖**：无可用物理 iPhone / Android 设备，如实标注 `NOT_TESTED_NO_DEVICE`。
+
+
+## v2.2.0 测试矩阵补充（2027-01-02）
+- 自动化测试：`tests/test_v22_large_file_and_capacity.py`（含 1 GiB–10 TiB **模拟容量边界矩阵**、25 项并发与边界场景、Schema v6→v7 无损升级、Python 3.9 multipart 兼容、API/CLI 一致性），全套 35 项测试全部通过。
+- 真实公网大文件传输（188 → 192）：`1 KiB`、`1 MiB`、`100 MiB`、`1 GiB`（含停服重启续传）以及 **`10 GiB + 64 MiB`**（512 MiB 中断续传、零字节重复重传、Range 206 头/中/尾抽检、峰值 RSS 46.46 MB）。
+- 6 场景零历史独立 AI 盲测（A 常规上传、B 12 GiB 分片预检/会话创建与释放、C 25 GiB 磁盘缺口计算、D 下载核验、E 纯密钥 ENV 模式、F 100 KiB 管理员上限识别）：6/6 一次通过。
+- Windows 可见 Google Chrome 28 项验收：28/28 通过，`pageErrors=0`，6 组桌面/移动端分辨率零溢出。
+- 实体手机测试：`NOT_TESTED_NO_DEVICE`（按授权跳过）。

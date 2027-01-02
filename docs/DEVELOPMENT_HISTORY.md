@@ -180,3 +180,10 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
    - 完成全新公网 Clone 独立虚拟环境 28/28 测试、未修改 `install.sh` 真实联网一键全新安装验收与测试站切换至官方 `v2.1.0` Tag。
 4. **生产实例无损原地升级与 `x-ui`/`Xray` 共存验收**：
    - 仅短暂停服网盘完成低资源一致性冷备，无损原地升级 `v2.0.0 -> v2.1.0`；通过可见 Chrome 全功能验收、跨服务器三端 SHA-256 传输验证与低资源 `--mode full` 完整迁移备份（持锁 `6.3 ms`）；精准清理全部临时验收数据后确认 `x-ui` / `Xray` / `Caddy` 进程与证书 100% 未变更。
+
+
+## v2.2.0（2027-01-02）— 默认无单文件上限、动态容量管理与管理员存储设置
+- 取消 10 GiB 硬编码默认单文件上限，实现基于实时 `shutil.disk_usage`、安全预留、并发预留扣减、用户配额与管理员自定义上限（Schema v7 `app_settings`）的统一权威容量引擎。
+- 新增管理员专属「存储设置」（`/settings/storage`）桌面与移动端响应式页面。
+- 修复 `install.sh` 自定义 `R2_DRIVE_APP_DIR` 的 `verify_service()` 校验与 Debian 11 Python 3.9 `python-multipart 0.0.20` 兼容性。
+- 在 188 → 192 公网环境完成 `10 GiB + 64 MiB` 真实断点续传（峰值 RSS 46.46 MB）及 6 场景零历史独立 AI 盲测、28 项可见 Chrome 验收。

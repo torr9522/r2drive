@@ -158,3 +158,9 @@
   python3 dxwp.py --url https://example.com --key-file ./a.env upload ./archive.tar.gz --dir /dxwp --json
   ```
   严格拒绝空文件、多行或 `DXWP_API_KEY=` 变量格式，旧版 `--config` / `--profile` 保持 100% 兼容。
+
+
+## v2.2.0 容量与存储设置接口补充
+- `GET /api/v1/storage`：新增权威容量字段 `singleFileUnlimited`、`maxSingleFileBytes`、`dbMaxSingleFileBytes`、`envMaxSingleFileBytes`、`configSource`、`limitingFactor`、`diskTotalBytes`、`diskUsedBytes`、`diskFreeBytes`、`diskSafetyReserveBytes`、`globalPendingUploadBytes`、`recommendedChunkBytes`、`maxChunkBytes`、`directUploadMaxBytes`、`resumableSupported`。
+- `GET / PUT / PATCH /api/admin/settings/storage`（仅管理员 Cookie + CSRF 会话）：读取与免重启更新全局单文件上限；普通用户访问返回 `403`。
+- 新增/细化错误码：`413 FILE_TOO_LARGE`、`413 DIRECT_UPLOAD_TOO_LARGE`、`413 QUOTA_EXCEEDED`、`413 CHUNK_TOO_LARGE`、`507 INSUFFICIENT_STORAGE`。

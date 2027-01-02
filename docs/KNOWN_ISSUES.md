@@ -66,3 +66,9 @@
 - **移动端物理真机未覆盖（`NOT_TESTED_NO_DEVICE`）**：已通过桌面 Chrome 移动端视口（`375×812`、`390×844`、`430×932`）完成布局与操作验收，但未在物理 iPhone / Android 真机上实测。
 - **自定义安装路径与静态 systemd 模板**：`install.sh` 的 `verify_service` 默认校验 `deploy/r2-drive.service`（固定指向 `/opt/r2-drive/.venv/bin/python`），在标准 `/opt/r2-drive` 安装路径下完全正常；若自定义非默认 `R2_DRIVE_APP_DIR`，后续补丁版本可改为校验渲染后的临时单元文件。
 - **完整迁移备份敏感性**：`tools/dxwp_backup.py backup --mode full` 生成的归档包含 `<data_dir>/secrets/master.key`（已强制 `0600`），仅限离线私密保管，切勿上传至公开网盘或提交 Git。
+
+
+## v2.2.0 已修复的历史遗留项
+- 已修复 `v2.1.0` 默认 10 GiB 硬编码单文件限制，现默认不限制单文件大小并由动态容量管理接管。
+- 已修复 `install.sh` 使用自定义 `R2_DRIVE_APP_DIR` 时 `verify_service()` 误校验静态模板路径的问题。
+- 已修复 Debian 11 Python 3.9 `python-multipart 0.0.20` 缺少 `File.content_type` 导致直传 500 的兼容性问题。

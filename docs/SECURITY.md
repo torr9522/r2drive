@@ -48,3 +48,9 @@
 1. **匿名只读白名单隔离**：仅 `GET/HEAD` 访问 `/api/v1`、`/api/v1/`、`/api/v1/openapi.yaml`、`/api/v1/openapi.json`、`/api/v1/llms.txt` 可免登录读取；文档内绝不输出管理员接口、真实用户名、密钥、内部存储路径或数据库信息，且不拼接访客输入。其余所有 `/api/v1/*` 私有接口均在认证入口强制验证 Bearer 密钥、用户启用/到期状态与数据归属。
 2. **纯密钥 `.env` 下载安全**：仅管理员通过 `GET /api/admin/users/<id>/key.env` 按需流式返回，不在磁盘生成公开临时文件，强制 `Cache-Control: no-store` 与 `X-Robots-Tag: noindex`；用户名经单段文件名净化与 Windows 保留设备名防护，杜绝路径穿越。
 3. **完整迁移备份敏感分级**：`--mode full` 归档包含用户数据与 `secrets/master.key`，默认权限 `0600`，严禁进入 Git、公开目录或公共仓库；恢复前在隔离暂存区校验全量 SHA-256 与密文可解密性，校验失败拒绝覆盖目标目录且绝不静默生成新主密钥。
+
+
+## v2.2.0 安全边界补充
+- `/api/admin/settings/storage` 严格要求管理员会话 + CSRF Token；普通用户返回 `403`，Bearer Key 无法访问管理员设置接口。
+- 运维显式设置的 `R2_DRIVE_MAX_UPLOAD_BYTES` 作为硬上限生效，无法被管理员 UI 绕过；非法环境变量值启动快速失败。
+- 单次 multipart 直传在 `parse_form()` 落盘前即执行 `Content-Length` 预检，避免未授权或超限大请求撑爆 `/tmp`。
