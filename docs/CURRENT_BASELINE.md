@@ -217,3 +217,18 @@ SQLite 自 `v2.0.0` 起引入事务化幂等 `schema_migrations` 表与 `PRAGMA 
 - **rc.3**（`c573dcfb` / `freeze/dx-wp-v2.1.0-rc3-accepted`）：Schema v6 AES-256-GCM 可查看密钥（ADR-0024）、History API 路由与多标签页隔离（ADR-0025）、局部刷新。
 - **rc.4**（`4453c20b` / `freeze/dx-wp-v2.1.0-rc4-accepted`）：`/api/v1/` 匿名只读文档、纯密钥 ENV 下载与极简 AI 提示词（ADR-0026）、`--mode full` 单归档完整迁移备份（ADR-0027）。
 - **release-ready**（`2b722eb0` / `freeze/dx-wp-v2.1.0-release-ready`）：统一「密钥管理」弹窗、简化用户列表与移动端卡片、34 项真实 Chrome 验收全绿。
+
+## v2.1.0 正式发布与生产交接记录（2027-01-02）
+
+- **GitHub 正式发布**：
+  - 仓库：`https://github.com/torr9522/r2drive`
+  - Annotated Tag：`v2.1.0`（Tag 对象 `129c2741c046c6f1dd7471b493706cb28a767d8d`，peeled 应用 Commit `c5b70771aa8237b1995e64dbbb011c97ec3c4f88`）
+  - Latest Release：`https://github.com/torr9522/r2drive/releases/tag/v2.1.0`（`dx-wp v2.1.0`，非 Draft，非 Prerelease，附已校验 `dxwp.py` 与 `dxwp.py.sha256`）
+  - 历史正式 Tag 完整保留未移动：`v1.9.1`、`v2.0.0`（`3b4bc3c94645b191a5249dceae4efd5fd496e2db`）
+  - 官方 `install.sh` SHA-256：`81139090edfa0360de996140147815549e812f99788fa4902587bef987949de9`（实测默认自动选择 `v2.1.0` 并通过真实联网全新安装验证）
+- **独立测试环境**：已切换至官方 GitHub `v2.1.0` Tag（`c5b70771`），`r2-drive=active`、`caddy=active`、`dxwp_audit.py` `totalIssues=0`，原有管理员、演示用户与业务文件零丢失。
+- **已授权升级生产实例（Debian 12 / 1 vCPU / ~1 GB RAM，与 `x-ui` / `Xray` / `Caddy` 共存）**：
+  - 已由 `v2.0.0`（`3b4bc3c9`）原地无损升级至官方 `v2.1.0` Tag（`c5b70771`），Schema `v4 -> v5 -> v6`，`dxwp_audit.py` `totalIssues=0`，`masterKey.status=ok`。
+  - 升级前低资源一致性冷备与升级后 `--mode full --compression none` 单归档完整迁移备份（持锁 `6.3 ms`、权限 `0600`）均已保存在受限备份目录，原生产文件、分享 Token、统计与管理员账号 100% 保留。
+  - `x-ui`、`Xray`、`Caddy` 进程 PID、启动时间、配置摘要与 HTTPS 证书指纹升级前后 100% 未变更，实现零中断共存升级。
+  - 原 `v1.9.1` 旧生产实例按策略保持完全冻结，未触碰。

@@ -165,3 +165,18 @@ Tag 的对象 SHA 与 peeled commit 不同是 annotated tag 的正常表现。�
   3. 增强 `POST /api/v1/upload` 表单 `path` 支持与 `client/dxwp.py` `--url --key-file` 纯密钥模式（Linux + Windows 便携 Python 双端实测通过）。
   4. 新增 `tools/dxwp_backup.py backup --mode full` 与 `restore --archive` 自动恢复内部 `master.key`，实现单一 `0600` 归档无痛换机迁移。
 - 验收闭环：28/28 Python 单元与集成测试通过；Windows 真实 Chrome 30 项验收通过（0 错误、6 分辨率 0 溢出）；4 轮完全无历史上下文的独立黑盒 AI 子代理全部首次直接成功；参数化验收脚本入库 `tests/browser/`；测试机 192 清理临时数据后 `dxwp_audit.py` `totalIssues=0`；本地冻结为 `freeze/dx-wp-v2.1.0-rc4-accepted`。
+
+## 2027-01-02 — v2.1.0 统一密钥管理弹窗、正式发布与生产无损升级
+
+1. **统一「密钥管理」弹窗与用户管理列表重构（`788968e` / `2b722eb`）**：
+   - 解决 `rc.4` 中密钥查看、复制、ENV 下载、AI 接入与重置入口分散的问题：简化桌面端用户列表为 `[网盘] [图床] [密钥管理] | [编辑] [禁用/启用] [删除]`，移动端卡片收纳为 `[网盘] [图床] [密钥管理] [更多]`。
+   - 复用同一套「密钥管理」弹窗组件承接新建用户、列表查看与重置成功三种状态，默认掩码、按需单用户读取、关闭即时清理明文引用，底部经分隔线独立保护「重置密钥」二次确认流程。
+   - 通过 `tests/browser/v210_key_manager_34point_acceptance.mjs` 全部 34 项真实 Windows Google Chrome（`headless=false`）交互验收（`pageErrors=0`，桌面 1366/1440/1920 与移动 375/390/430 全零溢出），建立 `freeze/dx-wp-v2.1.0-release-ready`。
+2. **正式版本收口与三项发布前预演（`c5b7077`）**：
+   - 统一版本号至 `v2.1.0` / CLI `2.1.0` / OpenAPI `2.1.0`，对齐 `deploy/r2-drive.service` 资源护栏与 `install.sh` 重启逻辑。
+   - 完成三项可丢弃环境实测：全新安装预演、`v2.0.0 -> v2.1.0` 原地升级（Schema `v4 -> v5 -> v6`）与回滚预演、仅凭单个 `--mode full` 归档在无外部 `master.key` 下的空白迁移恢复预演（0 旧会话复活、可查看密钥与历史分享全恢复）。
+3. **GitHub 正式发布与公网复验**：
+   - 完成 35 个新增提交全历史敏感信息扫描（`0` 泄露），显式推送全部开发与冻结分支、fast-forward 合并 `main`，创建 `v2.1.0` Annotated Tag 与 Latest Release `dx-wp v2.1.0`（附 `dxwp.py` 及 SHA-256）。
+   - 完成全新公网 Clone 独立虚拟环境 28/28 测试、未修改 `install.sh` 真实联网一键全新安装验收与测试站切换至官方 `v2.1.0` Tag。
+4. **生产实例无损原地升级与 `x-ui`/`Xray` 共存验收**：
+   - 仅短暂停服网盘完成低资源一致性冷备，无损原地升级 `v2.0.0 -> v2.1.0`；通过可见 Chrome 全功能验收、跨服务器三端 SHA-256 传输验证与低资源 `--mode full` 完整迁移备份（持锁 `6.3 ms`）；精准清理全部临时验收数据后确认 `x-ui` / `Xray` / `Caddy` 进程与证书 100% 未变更。

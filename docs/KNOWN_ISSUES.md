@@ -60,3 +60,9 @@
 - **已解决**：原先 Windows 本机未安装 Python 导致 CLI 未在 Windows 端实测的遗留项，本轮通过隔离便携版 Python 3.11.9（测试后即清理，零系统污染）完成了 Windows 原生 CLI 全链路实测（`whoami`/`upload`/`download`/`rm` 与 SHA-256 一致）。
 - **已解决**：此前需要管理员复制冗长客户端安装教程及单独保管 `master.key` 恢复文件的体验痛点，本轮已由 `/api/v1/` 文档入口、纯密钥 `.env` 下载、极简双模式 AI 提示词与 `--mode full` 单归档完整迁移备份彻底解决。
 - **既有说明保持不变**：测试机 192 上历史演示用户 `demo-ai` 仍按安全原则保留为 `key_version=2` 历史摘要状态（未擅自重置）；无真机手机仍按约定标注 `NOT_TESTED_NO_DEVICE`（移动端触控已在 Chrome DevTools 375/390/430 验收通过）。
+
+### v2.1.0 已知限制与注意事项
+
+- **移动端物理真机未覆盖（`NOT_TESTED_NO_DEVICE`）**：已通过桌面 Chrome 移动端视口（`375×812`、`390×844`、`430×932`）完成布局与操作验收，但未在物理 iPhone / Android 真机上实测。
+- **自定义安装路径与静态 systemd 模板**：`install.sh` 的 `verify_service` 默认校验 `deploy/r2-drive.service`（固定指向 `/opt/r2-drive/.venv/bin/python`），在标准 `/opt/r2-drive` 安装路径下完全正常；若自定义非默认 `R2_DRIVE_APP_DIR`，后续补丁版本可改为校验渲染后的临时单元文件。
+- **完整迁移备份敏感性**：`tools/dxwp_backup.py backup --mode full` 生成的归档包含 `<data_dir>/secrets/master.key`（已强制 `0600`），仅限离线私密保管，切勿上传至公开网盘或提交 Git。

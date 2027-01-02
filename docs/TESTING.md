@@ -170,3 +170,12 @@ node tests/dx_wp_design_acceptance.mjs
    - R2（纯 Key `a.env` 上传）：自主读取 Chrome 真实下载的 `a.env`、新建 `/dxwp/源码备份`、上传 `release-src-pack.tar.gz`（225,280 B，私密，未上传密钥文件），SHA-256 一致。
    - R3（无 ID 查询并下载最新压缩包）：自主读取 `ai-bb-r3.env`、列举 `/dxwp` 3 个文件并按 `updatedAt` 选中 `archive-2027-01-01-latest.tar.gz`（131,072 B）下载且校验 SHA-256 一致、原文件完好保留。
    - R4（无密钥公开分享链接下载）：直接下载 `public-shared-pack.tar.gz`（153,600 B）并核验 SHA-256 一致。
+
+### v2.1.0 正式发布验收记录
+
+- **Python 单元测试与集成回归**：`28/28` 通过（涵盖旧版迁移、并发备份一致性、多用户隔离、密钥与分享生命周期解耦、18 场景备份恢复、AES-256-GCM 可查看密钥、匿名 API 文档 9 角色权限矩阵、纯密钥 ENV 与单归档完整迁移）。
+- **真实 Windows Google Chrome 验收（`headless=false`）**：
+  - 测试站：`tests/browser/v210_key_manager_34point_acceptance.mjs` `34/34` 通过（`pageErrors=0`，含服务重启后原密钥不变、重置保分享、快速切用户不串键、剪贴板失败报错、并发上传不受影响及 375/390/430 移动端触摸验收）。
+  - 生产站：管理员登录、统一密钥管理弹窗、普通用户全流程、跨用户多级目录 F5 与局部刷新、跨服务器小文件上传与 Windows Chrome 下载三端 SHA-256 一致、分享生命周期解耦及 375/390/430 移动端全绿（`pageErrors=0`）。
+- **公网全新安装与升级预演**：全新公网 Clone 28/28 通过；未修改 `install.sh` 真实联网一键安装自动解析 `v2.1.0` 并启动运行；`v2.0.0 -> v2.1.0` 升级、回滚与单归档空白恢复全部通过。
+- **物理真机覆盖**：无可用物理 iPhone / Android 设备，如实标注 `NOT_TESTED_NO_DEVICE`。
