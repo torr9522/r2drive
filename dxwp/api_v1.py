@@ -7,7 +7,7 @@ import uuid
 
 from dxwp.api_docs import handle_public_api_v1_doc
 from dxwp.auth import authenticate_api_key, user_status, user_storage_summary
-from dxwp.config import MAX_NAME, STORAGE_DIR
+from dxwp.config import MAX_NAME, MULTIPART_OVERHEAD_MARGIN, STORAGE_DIR
 from dxwp.db import compact_sort_orders, db, next_sort_order, write_guard
 from dxwp.errors import HttpError
 from dxwp.security import now
@@ -15,6 +15,7 @@ from dxwp.storage import (
     cancel_upload_session,
     check_upload_capacity,
     complete_upload_session,
+    compute_upload_capacity,
     create_upload_session,
     disk_space_info,
     ensure_folder_path,
@@ -106,16 +107,8 @@ def handle_api_v1(handler, path, parsed, file_dto_fn):
     # GET /api/v1/storage
     if handler.command == "GET" and path == "/api/v1/storage":
         with db() as conn:
-            summary = user_storage_summary(conn, user["id"], user.get("quota_bytes"))
-            disk = disk_space_info(conn)
-        max_uploadable = disk["diskAvailableForUploadBytes"]
-        if summary["availableQuotaBytes"] is not None:
-            max_uploadable = min(max_uploadable, summary["availableQuotaBytes"])
-        return handler.json({
-            **summary,
-            "diskAvailableForUploadBytes": disk["diskAvailableForUploadBytes"],
-            "maxUploadableBytes": max(0, max_uploadable),
-        })
+            cap = compute_upload_capacity(conn, user)
+        return handler.json(cap)
 
     # GET /api/v1/folders
     if handler.command == "GET" and path == "/api/v1/folders":
@@ -202,6 +195,16 @@ def handle_api_v1(handler, path, parsed, file_dto_fn):
 
     # POST /api/v1/upload (single-shot streaming multipart upload, default private, server SHA256)
     if handler.command == "POST" and path == "/api/v1/upload":
+        # Pre-check Content-Length BEFORE parse_upload() writes any temp file to disk!
+        try:
+            pre_len = int(handler.headers.get("Content-Length") or "0")
+        except ValueError as err:
+            raise HttpError(400, "Content-Length 无效", code="INVALID_CONTENT_LENGTH") from err
+        if pre_len > 0:
+            approx_incoming = max(0, pre_len - MULTIPART_OVERHEAD_MARGIN)
+            with db() as conn:
+                check_upload_capacity(conn, user, approx_incoming, is_direct_multipart=True)
+
         folder_id, conflict_policy, item, form_fields = handler.parse_upload(return_fields=True)
         raw_path = (qs.get("path", [""])[0] or form_fields.get("path") or "").strip()
         expected_sha = (qs.get("sha256", [""])[0] or form_fields.get("sha256") or handler.headers.get("X-File-SHA256") or "").strip().lower() or None
@@ -218,13 +221,8 @@ def handle_api_v1(handler, path, parsed, file_dto_fn):
         user_dir = os.path.join(STORAGE_DIR, user["id"])
         os.makedirs(user_dir, exist_ok=True)
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
-        content_type = item.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        content_type = getattr(item, "content_type", None) or mimetypes.guess_type(name)[0] or "application/octet-stream"
         try:
-            # Pre-check approximate size from Content-Length before writing
-            approx_len = int(handler.headers.get("Content-Length") or "0")
-            with db() as conn:
-                check_upload_capacity(conn, user, max(0, approx_len))
-
             size, server_sha = copy_upload(item, storage_path)
             if expected_sha and server_sha != expected_sha:
                 raise HttpError(400, f"文件 SHA256 校验失败（服务端：{server_sha}）", code="SHA256_MISMATCH")
@@ -233,7 +231,7 @@ def handle_api_v1(handler, path, parsed, file_dto_fn):
             with write_guard():
                 with db() as conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    check_upload_capacity(conn, user, size, already_on_disk=size)
+                    check_upload_capacity(conn, user, size, already_on_disk=size, is_direct_multipart=True)
                     if raw_path:
                         folder_id, _ = ensure_folder_path(conn, user["id"], raw_path, "drive")
                     elif folder_id != "root":
@@ -316,7 +314,7 @@ def handle_api_v1(handler, path, parsed, file_dto_fn):
                 offset,
                 content_len,
                 handler.rfile,
-                checksum_header=handler.headers.get("Upload-Checksum"),
+                checksum_header=(handler.headers.get("Upload-Checksum") or handler.headers.get("Upload-Chunk-SHA256")),
             )
             hdrs = [
                 ("Tus-Resumable", "1.0.0"),

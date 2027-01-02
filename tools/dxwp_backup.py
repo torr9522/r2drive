@@ -499,7 +499,12 @@ def restore_backup(backup_path: str, target_dir: str, force: bool = False, maste
         # Space pre-check before copying into target_dir
         db_info = manifest.get("database") or {}
         est_restore_bytes = int(db_info.get("size") or 0) + int(manifest.get("totalStorageBytes") or 0) + 4 * 1024 * 1024
-        avail_bytes = shutil.disk_usage(target).free
+        override_free = os.environ.get("DXWP_RESTORE_TEST_FREE_BYTES")
+        avail_bytes = (
+            int(override_free)
+            if override_free is not None and override_free.isdigit()
+            else shutil.disk_usage(target).free
+        )
         if avail_bytes < est_restore_bytes:
             raise RuntimeError(f"恢复目标分区剩余空间不足: 可用 {avail_bytes} B, 预估需要 {est_restore_bytes} B")
 

@@ -45,6 +45,11 @@ def audit_data_dir(data_dir: str) -> dict:
         files = [dict(r) for r in conn.execute("SELECT * FROM files").fetchall()]
         has_uploads_tbl = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_sessions'").fetchone())
         upload_sessions = [dict(r) for r in conn.execute("SELECT * FROM upload_sessions").fetchall()] if has_uploads_tbl else []
+        has_settings_tbl = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings'").fetchone())
+        app_settings = (
+            {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM app_settings").fetchall()}
+            if has_settings_tbl else {}
+        )
     finally:
         conn.close()
 
@@ -239,6 +244,14 @@ def audit_data_dir(data_dir: str) -> dict:
         "schemaMigrations": schema_versions,
         "sqliteIntegrityOk": integrity_ok,
         "masterKey": mk_report,
+        "storageSettings": {
+            "maxSingleFileBytes": (
+                int(app_settings["max_single_file_bytes"])
+                if str(app_settings.get("max_single_file_bytes") or "").isdigit()
+                else None
+            ),
+            "singleFileUnlimited": not str(app_settings.get("max_single_file_bytes") or "").isdigit(),
+        },
         "counts": {
             "users": len(users),
             "admins": sum(1 for u in users_rows if u.get("role") == "admin"),

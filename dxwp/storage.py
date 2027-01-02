@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import mimetypes
 import os
@@ -13,20 +14,23 @@ from dxwp.config import (
     MAX_CONCURRENT_UPLOADS,
     MAX_NAME,
     MAX_RESUMABLE_CHUNK_SIZE,
-    MAX_UPLOAD_BYTES,
+    MAX_SINGLE_FILE_SETTING_BYTES,
     MIN_FREE_DISK_BYTES,
     MIN_FREE_DISK_RATIO,
     STORAGE_DIR,
     UPLOADS_DIR,
     UPLOAD_SESSION_TTL_SECONDS,
+    get_env_max_upload_bytes,
+    get_max_direct_upload_bytes,
 )
 from dxwp.db import db, next_sort_order, write_guard
 from dxwp.errors import HttpError
 from dxwp.security import now
-from dxwp.utils import clean_name, remove_file, safe_name, sha256_file_stream
+from dxwp.utils import clean_name, format_size, remove_file, safe_name, sha256_file_stream
 
 
 UPLOAD_WRITE_SEM = threading.Semaphore(MAX_CONCURRENT_UPLOADS)
+SETTING_MAX_SINGLE_FILE_BYTES = "max_single_file_bytes"
 
 
 def _env_int(name, default, minimum=0):
@@ -44,18 +48,95 @@ def _env_float(name, default, minimum=0.0, maximum=1.0):
         return default
 
 
+def get_db_max_single_file_bytes(conn=None):
+    close_after = False
+    if conn is None:
+        conn = db()
+        close_after = True
+    try:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+        ).fetchone()
+        if not has_tbl:
+            return None
+        row = conn.execute(
+            "SELECT value FROM app_settings WHERE key = ?",
+            (SETTING_MAX_SINGLE_FILE_BYTES,),
+        ).fetchone()
+        if not row:
+            return None
+        raw = str(row["value"] or "").strip()
+        if not raw or raw.lower() == "null":
+            return None
+        if not raw.isdigit():
+            return None
+        val = int(raw)
+        return val if 1 <= val <= MAX_SINGLE_FILE_SETTING_BYTES else None
+    finally:
+        if close_after:
+            conn.close()
+
+
+def set_db_max_single_file_bytes(conn, value):
+    if value is None:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (SETTING_MAX_SINGLE_FILE_BYTES,))
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise HttpError(400, "单文件大小上限必须是正整数（字节）", code="INVALID_SINGLE_FILE_LIMIT")
+    if value < 1 or value > MAX_SINGLE_FILE_SETTING_BYTES:
+        raise HttpError(400, "单文件大小上限超出允许范围", code="INVALID_SINGLE_FILE_LIMIT")
+    conn.execute(
+        """
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        """,
+        (SETTING_MAX_SINGLE_FILE_BYTES, str(value), now()),
+    )
+    return value
+
+
+def resolve_single_file_limit(conn=None):
+    db_limit = get_db_max_single_file_bytes(conn)
+    env_limit = get_env_max_upload_bytes()
+    if db_limit is None and env_limit is None:
+        effective = None
+        source = "default_unlimited"
+    elif db_limit is not None and env_limit is None:
+        effective = db_limit
+        source = "admin_setting"
+    elif db_limit is None and env_limit is not None:
+        effective = env_limit
+        source = "env_hard_cap"
+    else:
+        effective = min(db_limit, env_limit)
+        source = "admin_and_env_cap" if env_limit < db_limit else "admin_setting"
+    return {
+        "singleFileUnlimited": effective is None,
+        "maxSingleFileBytes": effective,
+        "dbMaxSingleFileBytes": db_limit,
+        "envMaxSingleFileBytes": env_limit,
+        "configSource": source,
+    }
+
+
 def disk_space_info(conn=None, exclude_session_id=None):
     os.makedirs(BASE_DIR, exist_ok=True)
     os.makedirs(UPLOADS_DIR, exist_ok=True)
     usage = shutil.disk_usage(BASE_DIR)
     min_free = _env_int("R2_DRIVE_MIN_FREE_BYTES", MIN_FREE_DISK_BYTES, 0)
     min_ratio = _env_float("R2_DRIVE_MIN_FREE_RATIO", MIN_FREE_DISK_RATIO, 0.0, 0.5)
+    override_total = os.environ.get("R2_DRIVE_TEST_DISK_TOTAL_BYTES")
     override_free = os.environ.get("R2_DRIVE_TEST_FREE_DISK_BYTES")
-    total = int(usage.total)
+    total = int(override_total) if override_total is not None and override_total.isdigit() else int(usage.total)
     free = int(override_free) if override_free is not None and override_free.isdigit() else int(usage.free)
+    if total < free:
+        total = free
+    used = max(0, total - free)
     safety_reserve = max(min_free, int(total * min_ratio))
 
     pending_reserved = 0
+    active_uploads = 0
     ts = now()
     close_after = False
     if conn is None:
@@ -65,7 +146,9 @@ def disk_space_info(conn=None, exclude_session_id=None):
         if exclude_session_id:
             row = conn.execute(
                 """
-                SELECT COALESCE(SUM(CASE WHEN total_size > received_bytes THEN total_size - received_bytes ELSE 0 END), 0) AS p
+                SELECT
+                  COALESCE(SUM(CASE WHEN total_size > received_bytes THEN total_size - received_bytes ELSE 0 END), 0) AS p,
+                  COUNT(*) AS c
                 FROM upload_sessions
                 WHERE status = 'active' AND expires_at > ? AND id != ?
                 """,
@@ -74,13 +157,16 @@ def disk_space_info(conn=None, exclude_session_id=None):
         else:
             row = conn.execute(
                 """
-                SELECT COALESCE(SUM(CASE WHEN total_size > received_bytes THEN total_size - received_bytes ELSE 0 END), 0) AS p
+                SELECT
+                  COALESCE(SUM(CASE WHEN total_size > received_bytes THEN total_size - received_bytes ELSE 0 END), 0) AS p,
+                  COUNT(*) AS c
                 FROM upload_sessions
                 WHERE status = 'active' AND expires_at > ?
                 """,
                 (ts,),
             ).fetchone()
         pending_reserved = int(row["p"])
+        active_uploads = int(row["c"])
     finally:
         if close_after:
             conn.close()
@@ -88,18 +174,75 @@ def disk_space_info(conn=None, exclude_session_id=None):
     available = max(0, free - safety_reserve - pending_reserved)
     return {
         "diskTotalBytes": total,
+        "diskUsedBytes": used,
         "diskFreeBytes": free,
         "diskSafetyReserveBytes": safety_reserve,
         "globalPendingUploadBytes": pending_reserved,
+        "activeUploadsCount": active_uploads,
         "diskAvailableForUploadBytes": available,
     }
 
 
-def check_upload_capacity(conn, user, incoming_bytes, exclude_session_id=None, already_on_disk=0):
+def compute_upload_capacity(conn, user, exclude_session_id=None):
+    quota_raw = user["quota_bytes"] if "quota_bytes" in user.keys() else None
+    summary = user_storage_summary(conn, user["id"], quota_raw)
+    avail_quota = summary["availableQuotaBytes"]
+    if exclude_session_id and quota_raw is not None:
+        row = conn.execute(
+            "SELECT total_size, received_bytes FROM upload_sessions WHERE id = ? AND user_id = ? AND status = 'active'",
+            (exclude_session_id, user["id"]),
+        ).fetchone()
+        if row:
+            excluded_res = max(int(row["total_size"]), int(row["received_bytes"]))
+            avail_quota = max(0, int(quota_raw) - summary["usedBytes"] - max(0, summary["reservedBytes"] - excluded_res))
+
+    disk = disk_space_info(conn, exclude_session_id=exclude_session_id)
+    limit_info = resolve_single_file_limit(conn)
+
+    candidates = [("disk_reserve", disk["diskAvailableForUploadBytes"])]
+    if avail_quota is not None:
+        candidates.append(("user_quota", avail_quota))
+    if limit_info["maxSingleFileBytes"] is not None:
+        candidates.append(("single_file_limit", limit_info["maxSingleFileBytes"]))
+
+    limiting_factor, max_uploadable = min(candidates, key=lambda x: x[1])
+    max_uploadable = max(0, int(max_uploadable))
+
+    return {
+        **summary,
+        "availableQuotaBytes": avail_quota,
+        **disk,
+        **limit_info,
+        "maxUploadableBytes": max_uploadable,
+        "limitingFactor": limiting_factor,
+        "recommendedChunkBytes": DEFAULT_RESUMABLE_CHUNK_SIZE,
+        "maxChunkBytes": MAX_RESUMABLE_CHUNK_SIZE,
+        "directUploadMaxBytes": get_max_direct_upload_bytes(),
+        "resumableSupported": True,
+    }
+
+
+def check_upload_capacity(conn, user, incoming_bytes, exclude_session_id=None, already_on_disk=0, is_direct_multipart=False):
     if incoming_bytes < 0:
         raise HttpError(400, "文件大小无效", code="INVALID_SIZE")
-    if incoming_bytes > MAX_UPLOAD_BYTES:
-        raise HttpError(413, "文件大小超出服务器单文件上限", code="FILE_TOO_LARGE")
+
+    limit_info = resolve_single_file_limit(conn)
+    max_single = limit_info["maxSingleFileBytes"]
+    if max_single is not None and incoming_bytes > max_single:
+        raise HttpError(
+            413,
+            f"文件大小超出管理员设置的单文件上限（当前上限：{format_size(max_single)}）",
+            code="FILE_TOO_LARGE",
+        )
+
+    if is_direct_multipart:
+        direct_max = get_max_direct_upload_bytes()
+        if incoming_bytes > direct_max:
+            raise HttpError(
+                413,
+                f"单次直传请求超出单请求保护上限（{format_size(direct_max)}），大文件请使用分片断点续传上传",
+                code="DIRECT_UPLOAD_TOO_LARGE",
+            )
 
     quota = user["quota_bytes"] if "quota_bytes" in user.keys() else None
     if quota is not None:
@@ -115,12 +258,21 @@ def check_upload_capacity(conn, user, incoming_bytes, exclude_session_id=None, a
                 excluded_res = max(int(row["total_size"]), int(row["received_bytes"]))
         projected = summary["usedBytes"] + max(0, summary["reservedBytes"] - excluded_res) + incoming_bytes
         if projected > quota:
-            raise HttpError(413, "用户可用空间配额不足", code="QUOTA_EXCEEDED")
+            avail_q = max(0, quota - summary["usedBytes"] - max(0, summary["reservedBytes"] - excluded_res))
+            raise HttpError(
+                413,
+                f"用户可用空间配额不足（剩余配额：{format_size(avail_q)}）",
+                code="QUOTA_EXCEEDED",
+            )
 
     disk = disk_space_info(conn, exclude_session_id=exclude_session_id)
     needed_extra_disk = max(0, incoming_bytes - int(already_on_disk or 0))
     if needed_extra_disk > disk["diskAvailableForUploadBytes"]:
-        raise HttpError(507, "服务器剩余磁盘空间不足（已触发安全预留保护）", code="INSUFFICIENT_STORAGE")
+        raise HttpError(
+            507,
+            f"服务器剩余磁盘空间不足（当前可上传：{format_size(disk['diskAvailableForUploadBytes'])}，已触发安全预留保护）",
+            code="INSUFFICIENT_STORAGE",
+        )
 
 
 def sweep_expired_uploads(conn=None, clean_orphans=False):
@@ -357,6 +509,13 @@ def create_upload_session(user, body):
                     ):
                         real_sz = os.path.getsize(existing["temp_path"])
                         synced_off = min(int(existing["received_bytes"]), real_sz)
+                        check_upload_capacity(
+                            conn,
+                            user,
+                            total_size,
+                            exclude_session_id=existing["id"],
+                            already_on_disk=synced_off,
+                        )
                         if synced_off != int(existing["received_bytes"]):
                             conn.execute(
                                 "UPDATE upload_sessions SET received_bytes = ?, updated_at = ?, expires_at = ? WHERE id = ?",
@@ -475,7 +634,20 @@ def write_upload_chunk(user, upload_id, offset, content_length, rfile, checksum_
             cur_offset = int(row["received_bytes"])
             total_size = int(row["total_size"])
             temp_path = row["temp_path"]
-
+            u_pre = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+            if not u_pre:
+                raise HttpError(401, "用户不存在", code="UNAUTHORIZED")
+            assert_user_active(u_pre)
+            # Re-check effective single-file limit & dynamic disk safety reserve before accepting chunk
+            limit_info = resolve_single_file_limit(conn)
+            max_single = limit_info["maxSingleFileBytes"]
+            if max_single is not None and total_size > max_single:
+                raise HttpError(
+                    413,
+                    f"文件大小超出管理员设置的单文件上限（当前上限：{format_size(max_single)}）",
+                    code="FILE_TOO_LARGE",
+                )
+            disk_chk = disk_space_info(conn, exclude_session_id=upload_id)
         if offset != cur_offset:
             raise HttpError(
                 409,
@@ -485,24 +657,51 @@ def write_upload_chunk(user, upload_id, offset, content_length, rfile, checksum_
             )
         if offset + content_length > total_size:
             raise HttpError(400, "分片写入超出文件总大小", code="OFFSET_EXCEEDS_TOTAL")
+        if content_length > disk_chk["diskAvailableForUploadBytes"]:
+            raise HttpError(
+                507,
+                f"服务器剩余磁盘空间不足（当前可上传：{format_size(disk_chk['diskAvailableForUploadBytes'])}，已触发安全预留保护）",
+                headers={"Upload-Offset": str(cur_offset)},
+                code="INSUFFICIENT_STORAGE",
+            )
         if not os.path.isfile(temp_path):
             raise HttpError(410, "临时上传文件已不存在，请重新创建上传任务", code="TEMP_FILE_MISSING")
 
-        # Stream chunk directly to disk at exact offset in 64 KiB buffers (O(1) RAM, outside DB tx)
+        # Stream chunk directly to disk at exact offset in IO buffers (O(1) RAM, outside DB tx)
         h = hashlib.sha256()
         remaining = content_length
         written = 0
-        with open(temp_path, "r+b") as out:
-            out.seek(offset)
-            while remaining > 0:
-                buf = rfile.read(min(DOWNLOAD_CHUNK_SIZE, remaining))
-                if not buf:
-                    break
-                out.write(buf)
-                h.update(buf)
-                written += len(buf)
-                remaining -= len(buf)
-            out.flush()
+        try:
+            with open(temp_path, "r+b") as out:
+                out.seek(offset)
+                while remaining > 0:
+                    buf = rfile.read(min(DOWNLOAD_CHUNK_SIZE, remaining))
+                    if not buf:
+                        break
+                    out.write(buf)
+                    h.update(buf)
+                    written += len(buf)
+                    remaining -= len(buf)
+                out.flush()
+        except OSError as exc:
+            try:
+                with open(temp_path, "r+b") as out:
+                    out.truncate(offset)
+            except OSError:
+                pass
+            if exc.errno == errno.ENOSPC:
+                raise HttpError(
+                    507,
+                    "服务器磁盘写入空间不足（ENOSPC）",
+                    headers={"Upload-Offset": str(offset)},
+                    code="INSUFFICIENT_STORAGE",
+                ) from exc
+            raise HttpError(
+                500,
+                f"临时分片写入失败：{exc.strerror or exc}",
+                headers={"Upload-Offset": str(offset)},
+                code="CHUNK_WRITE_FAILED",
+            ) from exc
 
         if written != content_length:
             # Roll back partial network drop back to previous clean offset

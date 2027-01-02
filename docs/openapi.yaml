@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: dx-wp Private Drive API
-  version: 2.1.0
+  version: 2.2.0
   description: >
     Public user-scoped REST API (v1) for dx-wp personal cloud drive.
-    Designed for direct REST / curl usage and optional resumable CLI transfers with
-    Bearer API Key authentication, folder management, server-side SHA-256 verification,
-    and quota-protected private storage. Admin endpoints are intentionally excluded.
+    Unlimited single file size by default (bounded dynamically by server disk safety reserve,
+    user quota, and optional admin single-file cap). Supports Bearer API Key authentication,
+    folder management, single-shot multipart upload, tus-style resumable chunked upload,
+    server-side SHA-256 verification, and private-by-default storage. Admin endpoints are excluded.
 servers:
   - url: https://example.com
 security:
@@ -105,9 +106,9 @@ paths:
         "403": { description: User disabled or expired }
   /api/v1/storage:
     get:
-      summary: Get user quota usage and server uploadable capacity
+      summary: Authoritative dynamic capacity check (disk reserve, user quota, single-file limit, maxUploadableBytes, recommended chunk config)
       responses:
-        "200": { description: Storage capacity summary }
+        "200": { description: Unified storage capacity snapshot }
   /api/v1/folders:
     get:
       summary: List drive folders (all, or filtered by parentId or path)

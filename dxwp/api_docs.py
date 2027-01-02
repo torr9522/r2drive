@@ -8,10 +8,12 @@ from dxwp.config import (
     APP_VERSION,
     DEFAULT_RESUMABLE_CHUNK_SIZE,
     MAX_RESUMABLE_CHUNK_SIZE,
-    MAX_UPLOAD_BYTES,
     SITE_NAME,
     SOURCE_DIR,
+    get_max_direct_upload_bytes,
 )
+from dxwp.storage import resolve_single_file_limit
+from dxwp.utils import format_size
 
 # Explicit anonymous read-only whitelist under /api/v1 (GET / HEAD only!)
 PUBLIC_API_V1_PATHS = frozenset({
@@ -171,8 +173,8 @@ def build_public_openapi_json(base_url: str) -> dict:
             },
             "/api/v1/storage": {
                 "get": {
-                    "summary": "Get user quota usage and server max uploadable bytes",
-                    "responses": {"200": {"description": "Storage capacity summary"}},
+                    "summary": "Get user quota usage, single-file limit status, disk safety reserve, and authoritative maxUploadableBytes",
+                    "responses": {"200": {"description": "Unified storage capacity summary"}},
                 }
             },
             "/api/v1/folders": {
@@ -268,6 +270,7 @@ def build_public_openapi_json(base_url: str) -> dict:
 
 def build_discovery_json(base_url: str) -> dict:
     cli = _cli_info()
+    limit_info = resolve_single_file_limit()
     return {
         "service": SITE_NAME,
         "description": "dx-wp Personal Cloud Drive REST API (v1)",
@@ -288,11 +291,17 @@ def build_discovery_json(base_url: str) -> dict:
             "openapiJson": f"{base_url}/api/v1/openapi.json",
         },
         "limits": {
-            "maxUploadBytes": MAX_UPLOAD_BYTES,
+            "singleFileUnlimited": limit_info["singleFileUnlimited"],
+            "maxSingleFileBytes": limit_info["maxSingleFileBytes"],
+            "maxUploadBytes": limit_info["maxSingleFileBytes"],
+            "directUploadMaxBytes": get_max_direct_upload_bytes(),
+            "recommendedChunkBytes": DEFAULT_RESUMABLE_CHUNK_SIZE,
             "defaultChunkBytes": DEFAULT_RESUMABLE_CHUNK_SIZE,
             "maxChunkBytes": MAX_RESUMABLE_CHUNK_SIZE,
+            "resumableSupported": True,
             "rootFolderId": "root",
             "defaultVisibility": "private",
+            "capacityNote": "Query GET /api/v1/storage for live maxUploadableBytes combining disk reserve, user quota, and optional admin single-file limit.",
         },
         "endpoints": {
             "me": "GET /api/v1/me",
@@ -331,7 +340,12 @@ def build_markdown_doc(base_url: str) -> str:
     cli_sha = cli["sha256"] or "unavailable"
     chunk_mb = max(1, DEFAULT_RESUMABLE_CHUNK_SIZE // (1024 * 1024))
     max_chunk_mb = max(1, MAX_RESUMABLE_CHUNK_SIZE // (1024 * 1024))
-    max_gb = max(1, MAX_UPLOAD_BYTES // (1024 ** 3))
+    direct_mb = max(1, get_max_direct_upload_bytes() // (1024 * 1024))
+    limit_info = resolve_single_file_limit()
+    if limit_info["singleFileUnlimited"]:
+        single_limit_text = "默认不限制单文件大小（由服务器实时可用磁盘空间与用户剩余配额动态决定）"
+    else:
+        single_limit_text = f"当前管理员已限制单文件上限为 {format_size(limit_info['maxSingleFileBytes'])}（{limit_info['maxSingleFileBytes']} 字节）"
     return f"""# {SITE_NAME} 私人网盘 — REST API v1 操作文档
 
 > 这是 **{SITE_NAME}** 私人网盘的公开操作文档入口（只读，无需登录）。任何 AI 或程序均可直接使用标准 HTTP / `curl` 完成目录管理、文件上传、文件下载与 SHA-256 完整性校验，**无需安装官方 CLI**。
@@ -373,7 +387,13 @@ curl -fsS -H "Authorization: Bearer $KEY" "{base_url}/api/v1/storage"
 ```
 
 - `/api/v1/me` 返回 `id`、`username`、`role`、`status` 与 `storage`（`usedBytes`、`quotaBytes`、`availableQuotaBytes`）。
-- `/api/v1/storage` 返回 `maxUploadableBytes`（综合用户配额与服务器磁盘安全余量后的可上传字节数）。
+- `/api/v1/storage` 为**权威容量查询接口**，返回实时计算的：
+  - `singleFileUnlimited`（是否不限制单文件大小，默认 `true`）与 `maxSingleFileBytes`（`null` 表示不限，否则为管理员设置或运维上限字节数）
+  - `diskAvailableForUploadBytes`（扣除磁盘安全预留与进行中上传预留后的服务器实时可上传空间）
+  - `availableQuotaBytes`（当前用户剩余配额，`null` 表示配额不限）
+  - `maxUploadableBytes`（综合上述三项取最小值的本次最大可上传字节数）与 `limitingFactor`（`disk_reserve` / `user_quota` / `single_file_limit`）
+  - `recommendedChunkBytes`（推荐分片大小）、`maxChunkBytes`（单分片上限）、`directUploadMaxBytes`（单次直传保护上限）、`resumableSupported`（`true`）
+- **重要建议**：上传大文件前先调用 `GET /api/v1/storage`；若目标文件大小超过 `maxUploadableBytes`，可直接准确向用户汇报受限原因（磁盘安全余量不足、用户配额不足或管理员单文件上限）及具体差额，无需盲目上传。
 
 ### 2.2 文件夹操作（根目录 ID 固定为 `root`）
 
@@ -448,16 +468,19 @@ sha256sum ./downloaded.bin
 
 ---
 
-## 3. 大文件分片断点续传（tus 风格偏移协议）
+## 3. 大文件分片断点续传（tus 风格偏移协议，默认无固定单文件上限）
 
-当文件较大（例如 > 8 MiB，单文件上限 {max_gb} GiB）或网络不稳定时，可使用分片上传（默认分片 {chunk_mb} MiB，最大 {max_chunk_mb} MiB）：
+- **单文件上限策略**：{single_limit_text}。
+- **上传方式选择**：
+  - 常规小文件（建议 ≤ 8 MiB，单次直传请求保护上限 {direct_mb} MiB）：可直接使用 `POST /api/v1/upload`。
+  - 大文件（> 8 MiB、多 GiB 甚至更大文件或弱网环境）：请使用下方分片断点续传协议（推荐分片 {chunk_mb} MiB，最大单分片 {max_chunk_mb} MiB，服务端流式写入恒定内存占用，**无固定 10 GiB 上限**）。
 
 1. **创建或复用会话**：`POST /api/v1/uploads`
    - JSON：`{{"name":"big.bin","path":"/dxwp","totalSize":104857600,"chunkSize":{DEFAULT_RESUMABLE_CHUNK_SIZE},"conflictPolicy":"rename"}}`
    - 返回 `upload.uploadId` 与当前已接收偏移 `upload.offset`（同 `fingerprint` 中断后可自动续传）。
 2. **查询进度**：`HEAD /api/v1/uploads/{{uploadId}}` 或 `GET /api/v1/uploads/{{uploadId}}`（响应头含 `Upload-Offset`、`Upload-Length`）。
 3. **顺序上传分片**：`PATCH /api/v1/uploads/{{uploadId}}`
-   - 请求头：`Content-Type: application/offset+octet-stream`、`Upload-Offset: <当前偏移>`、可选 `Upload-Chunk-SHA256: <分片SHA256>`。
+   - 请求头：`Content-Type: application/offset+octet-stream`、`Upload-Offset: <当前偏移>`、可选 `Upload-Chunk-SHA256: <分片64位小写SHA256>`（或 `Upload-Checksum: sha256 <hex>`）。
    - 若偏移冲突返回 `409 OFFSET_MISMATCH`（响应头 `Upload-Offset` 给出服务端真实偏移，客户端对齐续传即可）。
 4. **提交落库并校验整文件摘要**：`POST /api/v1/uploads/{{uploadId}}/complete`
    - JSON：`{{"expectedSha256":"<整文件64位小写SHA256>","conflictPolicy":"rename"}}`（幂等，重复调用返回已提交的 `file`）。
@@ -474,11 +497,12 @@ sha256sum ./downloaded.bin
 | 403 | `USER_DISABLED` / `USER_EXPIRED` | 当前普通用户已被禁用或超过有效期 |
 | 404 | `FOLDER_NOT_FOUND` / `FILE_NOT_FOUND` / `UPLOAD_NOT_FOUND` | 目录、文件或上传会话不存在 |
 | 409 | `NAME_CONFLICT` / `OFFSET_MISMATCH` | 同名冲突（可改 `conflictPolicy`）或分片偏移不一致（按 `Upload-Offset` 续传） |
-| 410 | `UPLOAD_EXPIRED` | 上传会话已过期，需重新创建 |
-| 413 | `QUOTA_EXCEEDED` / `UPLOAD_TOO_LARGE` | 超出用户配额或单文件体积上限 |
-| 429 | `RATE_LIMITED` / `TOO_MANY_UPLOADS` | 请求限流或并发上传过多，按 `Retry-After` 等待后重试 |
+| 410 | `UPLOAD_EXPIRED` / `UPLOAD_INACTIVE` | 上传会话已过期或已取消，需重新创建 |
+| 413 | `FILE_TOO_LARGE` / `DIRECT_UPLOAD_TOO_LARGE` / `QUOTA_EXCEEDED` / `CHUNK_TOO_LARGE` | 分别对应：超出管理员单文件上限、单次直传过大（请改用 `/api/v1/uploads` 分片）、超出用户配额、或单个分片超出 `maxChunkBytes` |
+| 429 | `RATE_LIMITED` / `UPLOAD_BUSY` | 请求限流或并发分片写入较多，按 `Retry-After` 等待后重试 |
+| 460 | `CHECKSUM_MISMATCH` | 单个分片 SHA-256 校验失败，重传该分片即可 |
 | 503 | `BUSY` | 服务短暂繁忙（如正在执行一致性快照），退避重试即可 |
-| 507 | `DISK_LOW` | 服务器磁盘触发安全预留阈值，暂停上传 |
+| 507 | `INSUFFICIENT_STORAGE` | 服务器剩余磁盘空间不足（已触发安全预留保护），请清理空间或联系管理员扩容 |
 
 ---
 

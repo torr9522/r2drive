@@ -13,6 +13,8 @@
     adminDisk: null,
     adminMasterKeyStatus: "ok",
     adminSearch: "",
+    storageSettings: null,
+    storageForm: null,
     userModal: null,
     keyManagerModal: null,
     userDeleteModal: null,
@@ -35,6 +37,7 @@
     fileCode: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/>',
     eyeOff: '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',
     moreHorizontal: '<circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/>',
+    hardDrive: '<line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/>',
   });
 
   // Key Manager request sequence & abort guard (prevents cross-user key bleed on rapid switching)
@@ -86,7 +89,7 @@
     return SCROLL_KEY_PREFIX + location.pathname + location.search;
   }
   function saveCurrentTabScroll() {
-    if (S.view !== "drive" && S.view !== "imageHost" && S.view !== "users") return;
+    if (S.view !== "drive" && S.view !== "imageHost" && S.view !== "users" && S.view !== "storageSettings") return;
     try {
       const top = Math.max(0, Math.round(imageScrollTop() || 0));
       sessionStorage.setItem(currentRouteKey(), String(top));
@@ -174,7 +177,9 @@
 
     let parsed = { view: "drive", targetUserId: null, folderId: "root", isDefaultRoot: p === "/", q, viewMode: null, sortParam, hadForbidden };
     let m;
-    if (p === "/users") {
+    if (p === "/settings/storage") {
+      parsed = { ...parsed, view: "storageSettings", targetUserId: null, folderId: "root", isDefaultRoot: false };
+    } else if (p === "/users") {
       parsed = { ...parsed, view: "users", targetUserId: null, folderId: "root", isDefaultRoot: false };
     } else if ((m = p.match(/^\/users\/([^/]+)\/drive\/folders\/([^/]+)$/))) {
       parsed = { ...parsed, view: "drive", targetUserId: safeDecode(m[1]), folderId: safeDecode(m[2]) || "root", isDefaultRoot: false };
@@ -204,7 +209,9 @@
   function buildCurrentUrl() {
     let basePath = "/drive";
     const tid = currentTargetUserId();
-    if (S.view === "users") {
+    if (S.view === "storageSettings") {
+      return "/settings/storage";
+    } else if (S.view === "users") {
       basePath = "/users";
     } else if (S.view === "imageHost") {
       const f = S.imageFolder && S.imageFolder !== "root" ? `/folders/${enc(S.imageFolder)}` : "";
@@ -239,7 +246,9 @@
 
   function updatePageTitle() {
     const base = S.siteName || "dx-wp";
-    if (S.view === "users") {
+    if (S.view === "storageSettings") {
+      document.title = `存储设置 - ${base}`;
+    } else if (S.view === "users") {
       document.title = `用户管理 - ${base}`;
     } else if (S.managingUser && S.role === "admin") {
       const kind = S.view === "imageHost" ? "图床" : "网盘";
@@ -727,6 +736,15 @@
   // === LOCAL REFRESH (NO FULL PAGE REBUILD, KEEPS SCROLL / SEARCH / UPLOADS / USER PERSPECTIVE) ===
   window.localRefresh = async function localRefresh() {
     if (_refreshBusy) return;
+    if (S.view === "storageSettings") {
+      setRefreshButtonsBusy(true);
+      try {
+        await window.refreshStorageSettings({ urlMode: "none", quietToast: false });
+      } finally {
+        setRefreshButtonsBusy(false);
+      }
+      return;
+    }
     if (S.view === "users") {
       setRefreshButtonsBusy(true);
       try {
@@ -757,10 +775,10 @@
     }
   };
 
-  // Override navHtml & drawerHtml to add admin-only "用户管理" + quota box + guarded localRefresh
+  // Override navHtml & drawerHtml to add admin-only "用户管理" & "存储设置" + quota box + guarded localRefresh
   window.navHtml = function navHtml(active) {
     const isAdmin = S.role === "admin";
-    return `<nav class="nav-group"><button type="button" class="nav ${active === "drive" && !S.managingUser ? "active" : ""}" onclick="closeDrawer();goDrive()">${svgIcon("drive")}<span>我的网盘</span></button><button type="button" class="nav ${active === "imageHost" && !S.managingUser ? "active" : ""}" onclick="closeDrawer();goImageHost()">${svgIcon("image")}<span>我的图床</span></button>${isAdmin ? `<button type="button" class="nav ${active === "users" || S.managingUser ? "active" : ""}" onclick="closeDrawer();goUsers()">${svgIcon("users")}<span>用户管理</span></button>` : ""}</nav>`;
+    return `<nav class="nav-group"><button type="button" class="nav ${active === "drive" && !S.managingUser ? "active" : ""}" onclick="closeDrawer();goDrive()">${svgIcon("drive")}<span>我的网盘</span></button><button type="button" class="nav ${active === "imageHost" && !S.managingUser ? "active" : ""}" onclick="closeDrawer();goImageHost()">${svgIcon("image")}<span>我的图床</span></button>${isAdmin ? `<button type="button" class="nav ${active === "users" || S.managingUser ? "active" : ""}" onclick="closeDrawer();goUsers()">${svgIcon("users")}<span>用户管理</span></button><button type="button" class="nav ${active === "storageSettings" ? "active" : ""}" data-nav-storage="1" onclick="closeDrawer();goStorageSettings()">${svgIcon("hardDrive")}<span>存储设置</span></button>` : ""}</nav>`;
   };
 
   window.drawerHtml = function drawerHtml(active) {
@@ -840,6 +858,71 @@
     S.error = "";
     clearAllSelections();
     await window.refreshUsers({ urlMode: "push" });
+  };
+
+  function initStorageFormFromPayload(data) {
+    const dbLim = data?.limits?.dbMaxSingleFileBytes;
+    if (dbLim == null) {
+      return { mode: "unlimited", value: "", unit: "GiB", saving: false, error: "" };
+    }
+    const tib = 1024 ** 4;
+    const gib = 1024 ** 3;
+    const mib = 1024 ** 2;
+    if (dbLim >= tib && dbLim % tib === 0) return { mode: "custom", value: String(dbLim / tib), unit: "TiB", saving: false, error: "" };
+    if (dbLim >= gib && dbLim % gib === 0) return { mode: "custom", value: String(dbLim / gib), unit: "GiB", saving: false, error: "" };
+    if (dbLim >= mib && dbLim % mib === 0) return { mode: "custom", value: String(dbLim / mib), unit: "MiB", saving: false, error: "" };
+    if (dbLim >= gib) return { mode: "custom", value: String(Number((dbLim / gib).toFixed(4))), unit: "GiB", saving: false, error: "" };
+    return { mode: "custom", value: String(Number((dbLim / mib).toFixed(4))), unit: "MiB", saving: false, error: "" };
+  }
+
+  window.goStorageSettings = async function goStorageSettings() {
+    if (S.role !== "admin") return;
+    clearKeyManagerState();
+    S.managingUser = null;
+    S.view = "storageSettings";
+    S.search = "";
+    S.error = "";
+    clearAllSelections();
+    await window.refreshStorageSettings({ urlMode: "push" });
+  };
+
+  window.refreshStorageSettings = async function refreshStorageSettings(opts = {}) {
+    const { seq, signal } = beginNavRequest();
+    if (opts.urlMode !== "none") syncUrl(opts.urlMode || "replace");
+    const scroll = opts.restoreScrollTop || 0;
+    try {
+      const data = await api("/api/admin/settings/storage", { signal });
+      if (seq !== _navSeq) return;
+      S.storageSettings = data;
+      S.storageForm = initStorageFormFromPayload(data);
+      S.error = "";
+      render();
+      updatePageTitle();
+      if (scroll) {
+        restoreImageScroll(scroll);
+        requestAnimationFrame(() => restoreImageScroll(scroll));
+      }
+      if (opts.quietToast === false) toast("已刷新存储概况与设置");
+    } catch (e) {
+      if (seq !== _navSeq || isAbortError(e)) return;
+      if (e.status === 401) {
+        dropToLoginState(e.message || "登录状态已失效，请重新登录");
+        return;
+      }
+      if (e.status === 403) {
+        S.view = "drive";
+        syncUrl("replace");
+        toast("仅管理员可访问存储设置", true);
+        await window.refresh(false, { urlMode: "replace" });
+        return;
+      }
+      if (isNetworkError(e)) {
+        toast("网络连接失败，请稍后重试", true);
+        return;
+      }
+      S.error = e.message || "加载存储设置失败";
+      render();
+    }
   };
 
   window.refreshUsers = async function refreshUsers(opts = {}) {
@@ -936,7 +1019,7 @@
     const savedScroll = restoreScroll ? readSavedTabScroll() : 0;
     const urlMode = fromPopstate ? "none" : "replace";
 
-    if ((route.view === "users" || route.targetUserId) && S.role !== "admin") {
+    if ((route.view === "users" || route.view === "storageSettings" || route.targetUserId) && S.role !== "admin") {
       S.managingUser = null;
       S.view = "drive";
       S.folder = "root";
@@ -945,6 +1028,15 @@
       syncUrl("replace");
       toast("仅管理员可访问该页面，已返回我的网盘", true);
       await window.refresh(false, { urlMode: "replace" });
+      return;
+    }
+
+    if (route.view === "storageSettings") {
+      S.managingUser = null;
+      S.view = "storageSettings";
+      S.search = "";
+      clearAllSelections();
+      await window.refreshStorageSettings({ urlMode, restoreScrollTop: savedScroll });
       return;
     }
 
@@ -1190,6 +1282,8 @@
     S.adminUsers = [];
     S.adminSearch = "";
     S.adminMasterKeyStatus = "ok";
+    S.storageSettings = null;
+    S.storageForm = null;
     S.userModal = null;
     S.userDeleteModal = null;
     S.sortParam = "";
@@ -1255,15 +1349,193 @@
     if (_refreshBusy) setRefreshButtonsBusy(true);
   };
 
-  // Override render() to support S.view === "users"
+  // Override render() to support S.view === "users" and "storageSettings"
   const _origRender = window.render;
   window.render = function render() {
     if (S.view === "users") {
       destroySortables();
       return usersView();
     }
+    if (S.view === "storageSettings") {
+      destroySortables();
+      return storageSettingsView();
+    }
     return _origRender();
   };
+
+  // === ADMIN STORAGE SETTINGS VIEW ===
+  function configSourceLabel(src) {
+    if (src === "admin_setting") return "管理员自定义";
+    if (src === "env_hard_cap") return "运维环境变量硬上限";
+    if (src === "admin_and_env_cap") return "受运维环境变量硬上限约束";
+    return "默认不限制";
+  }
+
+  window.setStorageLimitMode = function setStorageLimitMode(mode) {
+    if (!S.storageForm) S.storageForm = { mode: "unlimited", value: "", unit: "GiB", saving: false, error: "" };
+    S.storageForm.mode = mode === "custom" ? "custom" : "unlimited";
+    S.storageForm.error = "";
+    renderPreservingScroll();
+    if (S.storageForm.mode === "custom") {
+      focusWithoutScroll("storageLimitVal");
+    }
+  };
+
+  window.submitStorageSettings = async function submitStorageSettings(e) {
+    e.preventDefault();
+    if (!S.storageForm || S.storageForm.saving) return;
+    const isUnlimited = S.storageForm.mode !== "custom";
+    let payload = { singleFileUnlimited: true, maxSingleFileBytes: null };
+    if (!isUnlimited) {
+      const rawVal = ($("storageLimitVal")?.value || "").trim();
+      const unit = $("storageLimitUnit")?.value || "GiB";
+      S.storageForm.value = rawVal;
+      S.storageForm.unit = unit;
+      const num = Number(rawVal);
+      if (!rawVal || !Number.isFinite(num) || num <= 0) {
+        S.storageForm.error = "请输入大于 0 的单文件大小数值";
+        renderPreservingScroll();
+        return;
+      }
+      const mult = unit === "TiB" ? 1024 ** 4 : unit === "GiB" ? 1024 ** 3 : 1024 ** 2;
+      const bytes = Math.round(num * mult);
+      if (!Number.isSafeInteger(bytes) || bytes < 1) {
+        S.storageForm.error = "输入的单文件上限超出安全整数范围";
+        renderPreservingScroll();
+        return;
+      }
+      payload = { singleFileUnlimited: false, maxSingleFileBytes: bytes };
+    }
+
+    S.storageForm.saving = true;
+    S.storageForm.error = "";
+    renderPreservingScroll();
+    try {
+      const data = await api("/api/admin/settings/storage", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      S.storageSettings = data;
+      S.storageForm = initStorageFormFromPayload(data);
+      toast(payload.singleFileUnlimited ? "已保存：默认不限制单文件大小" : `已保存单文件上限：${fmtSize(payload.maxSingleFileBytes)}`);
+      renderPreservingScroll();
+    } catch (err) {
+      S.storageForm.saving = false;
+      S.storageForm.error = err.message || "保存设置失败";
+      renderPreservingScroll();
+    }
+  };
+
+  function storageSettingsView() {
+    app.className = "";
+    const data = S.storageSettings;
+    const disk = data?.disk;
+    const usage = data?.appUsage;
+    const lim = data?.limits;
+    const chk = data?.chunkConfig;
+    const form = S.storageForm || { mode: "unlimited", value: "", unit: "GiB", saving: false, error: "" };
+
+    const total = disk?.diskTotalBytes || 0;
+    const usedPct = total > 0 ? Math.min(100, Math.round(((disk?.diskUsedBytes || 0) / total) * 100)) : 0;
+    const appPct = total > 0 ? Math.min(100, Math.round(((usage?.appTotalBytes || 0) / total) * 100)) : 0;
+
+    const effText = lim?.singleFileUnlimited
+      ? "不限制单文件大小（默认）"
+      : `${fmtSize(lim?.maxSingleFileBytes || 0)}（${(lim?.maxSingleFileBytes || 0).toLocaleString("en-US")} B）`;
+
+    const envNotice = lim?.envMaxSingleFileBytes != null
+      ? `<div class="mk-warn-banner" data-env-cap-notice="1">检测到运维环境变量 <code>R2_DRIVE_MAX_UPLOAD_BYTES</code> 已设置硬上限：<b>${fmtSize(lim.envMaxSingleFileBytes)}</b>。最终生效上限不会超过该值。</div>`
+      : "";
+
+    const bodyHtml = !data
+      ? `<div class="storage-card"><p class="muted">正在加载服务器存储信息...</p></div>`
+      : `
+      <div class="storage-grid">
+        <section class="storage-card" id="storageOverviewCard">
+          <div class="storage-card-head">
+            <div>
+              <h2>服务器存储概况</h2>
+              <p class="muted">容量实时读取服务器文件系统，更换更大磁盘后自动生效，无需重新编译</p>
+            </div>
+            <span class="storage-pill ok" data-uploadable-pill="1">当前可上传：${fmtSize(disk.diskAvailableForUploadBytes)}</span>
+          </div>
+          <div class="storage-bar-wrap" aria-label="磁盘占用分布">
+            <div class="storage-bar-track">
+              <i class="seg-app" style="width:${appPct}%" title="dx-wp 文件占用"></i>
+              <i class="seg-other" style="width:${Math.max(0, usedPct - appPct)}%" title="服务器其他占用"></i>
+            </div>
+            <div class="storage-bar-legend">
+              <span><em class="dot app"></em>dx-wp 占用：<b>${fmtSize(usage.appTotalBytes)}</b>（网盘 ${fmtSize(usage.driveTotalBytes)} / ${usage.driveFileCount} 个，图床 ${fmtSize(usage.imageHostTotalBytes)} / ${usage.imageHostFileCount} 张）</span>
+              <span><em class="dot other"></em>服务器其他占用：<b>${fmtSize(disk.diskOtherUsedBytes)}</b></span>
+              <span><em class="dot free"></em>服务器剩余空间：<b>${fmtSize(disk.diskFreeBytes)}</b></span>
+            </div>
+          </div>
+          <div class="storage-metrics">
+            <div class="metric-item"><small>服务器总磁盘空间</small><b data-metric="diskTotal">${fmtSize(disk.diskTotalBytes)}</b></div>
+            <div class="metric-item"><small>服务器已用空间</small><b data-metric="diskUsed">${fmtSize(disk.diskUsedBytes)}</b></div>
+            <div class="metric-item"><small>服务器剩余空间</small><b data-metric="diskFree">${fmtSize(disk.diskFreeBytes)}</b></div>
+            <div class="metric-item"><small>磁盘安全预留空间</small><b data-metric="diskReserve">${fmtSize(disk.diskSafetyReserveBytes)}</b></div>
+            <div class="metric-item"><small>进行中上传预留</small><b data-metric="pendingUpload">${fmtSize(disk.globalPendingUploadBytes)}（${usage.activeUploadsCount} 个任务）</b></div>
+            <div class="metric-item highlight"><small>当前最大可上传空间</small><b data-metric="diskUploadable">${fmtSize(disk.diskAvailableForUploadBytes)}</b></div>
+          </div>
+        </section>
+
+        <section class="storage-card" id="storageLimitCard">
+          <div class="storage-card-head">
+            <div>
+              <h2>单文件上传限制</h2>
+              <p class="muted">控制单文件体积上限；保存后立即对网页、API 与 CLI 生效，无需重启服务</p>
+            </div>
+            <span class="storage-pill" data-config-source="${esc(lim.configSource)}">${esc(configSourceLabel(lim.configSource))}</span>
+          </div>
+          ${envNotice}
+          <div class="storage-effective-box">
+            <span>当前生效策略：</span>
+            <b id="effectiveSingleFileLimit" data-unlimited="${lim.singleFileUnlimited ? "1" : "0"}">${esc(effText)}</b>
+          </div>
+          <form id="storageSettingsForm" class="storage-form">
+            ${form.error ? `<div class="modal-err" role="alert">${esc(form.error)}</div>` : ""}
+            <label class="radio-card ${form.mode === "unlimited" ? "active" : ""}">
+              <input type="radio" name="singleFileMode" value="unlimited" ${form.mode === "unlimited" ? "checked" : ""} onchange="setStorageLimitMode('unlimited')">
+              <span>
+                <b>不限制单文件大小（默认）</b>
+                <small>不限制单文件大小时，实际可上传大小仍受服务器可用磁盘空间和用户剩余配额约束。</small>
+              </span>
+            </label>
+            <label class="radio-card ${form.mode === "custom" ? "active" : ""}">
+              <input type="radio" name="singleFileMode" value="custom" ${form.mode === "custom" ? "checked" : ""} onchange="setStorageLimitMode('custom')">
+              <span>
+                <b>自定义单文件大小限制</b>
+                <small>适合临时限制单个文件体积，支持 MiB、GiB、TiB 单位。</small>
+              </span>
+            </label>
+            ${form.mode === "custom" ? `
+            <div class="storage-custom-input">
+              <div class="field-row">
+                <input id="storageLimitVal" type="number" min="0.01" step="any" placeholder="请输入数值，例如 50" value="${esc(form.value)}" required>
+                <select id="storageLimitUnit" aria-label="单文件大小单位">
+                  <option value="MiB" ${form.unit === "MiB" ? "selected" : ""}>MiB</option>
+                  <option value="GiB" ${form.unit === "GiB" ? "selected" : ""}>GiB</option>
+                  <option value="TiB" ${form.unit === "TiB" ? "selected" : ""}>TiB</option>
+                </select>
+              </div>
+            </div>` : ""}
+            <div class="storage-form-foot">
+              <small class="muted">分片传输：默认 ${fmtSize(chk.recommendedChunkBytes)} / 片（最大 ${fmtSize(chk.maxChunkBytes)} / 片），单次直传保护上限 ${fmtSize(chk.directUploadMaxBytes)}</small>
+              <button type="submit" class="primary" id="saveStorageSettingsBtn" ${form.saving ? "disabled" : ""}>${form.saving ? "保存中..." : "保存设置"}</button>
+            </div>
+          </form>
+        </section>
+      </div>`;
+
+    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("storageSettings")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>存储设置</h1><p class="muted">服务器磁盘动态容量与单文件上传限制 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" data-refresh-btn="1" onclick="localRefresh()" title="刷新存储信息" aria-label="刷新存储信息">${svgIcon("refresh")}</button></div></header>${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}${bodyHtml}</section><div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
+    app.insertAdjacentHTML("afterbegin", drawerHtml("storageSettings"));
+    document.querySelector(".work>header").insertAdjacentHTML("afterend", mobileHeader("存储设置", "动态容量与单文件限制", "localRefresh()", "storageSettings"));
+
+    const formEl = $("storageSettingsForm");
+    if (formEl) formEl.onsubmit = submitStorageSettings;
+    if (_refreshBusy) setRefreshButtonsBusy(true);
+  }
 
   // === ADMIN USER MANAGEMENT VIEW & MODALS ===
   function safeEnvFilenameForUser(user) {

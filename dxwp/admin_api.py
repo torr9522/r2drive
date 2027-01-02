@@ -5,12 +5,25 @@ import urllib.parse
 import uuid
 
 from dxwp.auth import user_status, user_storage_summary
+from dxwp.config import (
+    DEFAULT_RESUMABLE_CHUNK_SIZE,
+    MAX_RESUMABLE_CHUNK_SIZE,
+    MAX_SINGLE_FILE_SETTING_BYTES,
+    get_max_direct_upload_bytes,
+)
 from dxwp.db import db, write_guard
 from dxwp.errors import HttpError
 import hmac
 from dxwp.keystore import decrypt_user_api_key, encrypt_user_api_key, master_key_status
 from dxwp.security import generate_api_key, hash_password, now, sha256
-from dxwp.storage import cancel_upload_session, disk_space_info, sweep_expired_uploads, upload_session_dto
+from dxwp.storage import (
+    cancel_upload_session,
+    disk_space_info,
+    resolve_single_file_limit,
+    set_db_max_single_file_bytes,
+    sweep_expired_uploads,
+    upload_session_dto,
+)
 from dxwp.utils import clean_name, remove_file
 
 
@@ -131,11 +144,106 @@ def _assert_not_last_active_admin(conn, target_user_id):
         raise HttpError(400, "不能禁用或删除最后一个可用管理员", code="LAST_ADMIN_PROTECTED")
 
 
+def _storage_settings_payload(conn):
+    disk = disk_space_info(conn)
+    limits = resolve_single_file_limit(conn)
+    f_row = conn.execute(
+        """
+        SELECT
+          COALESCE(SUM(CASE WHEN file_category = 'drive' THEN size ELSE 0 END), 0) AS drive_bytes,
+          COALESCE(SUM(CASE WHEN file_category = 'drive' THEN 1 ELSE 0 END), 0) AS drive_files,
+          COALESCE(SUM(CASE WHEN file_category = 'image_host' THEN size ELSE 0 END), 0) AS image_bytes,
+          COALESCE(SUM(CASE WHEN file_category = 'image_host' THEN 1 ELSE 0 END), 0) AS image_files
+        FROM files
+        """
+    ).fetchone()
+    u_row = conn.execute(
+        """
+        SELECT
+          COUNT(*) AS active_count,
+          COALESCE(SUM(received_bytes), 0) AS on_disk_bytes
+        FROM upload_sessions
+        WHERE status = 'active' AND expires_at > ?
+        """,
+        (now(),),
+    ).fetchone()
+    drive_bytes = int(f_row["drive_bytes"])
+    image_bytes = int(f_row["image_bytes"])
+    app_total_bytes = drive_bytes + image_bytes
+    active_on_disk = int(u_row["on_disk_bytes"])
+    other_used = max(0, disk["diskUsedBytes"] - app_total_bytes - active_on_disk)
+    return {
+        "disk": {
+            **disk,
+            "diskOtherUsedBytes": other_used,
+        },
+        "appUsage": {
+            "driveTotalBytes": drive_bytes,
+            "driveFileCount": int(f_row["drive_files"]),
+            "imageHostTotalBytes": image_bytes,
+            "imageHostFileCount": int(f_row["image_files"]),
+            "appTotalBytes": app_total_bytes,
+            "activeUploadsCount": int(u_row["active_count"]),
+            "activeUploadsOnDiskBytes": active_on_disk,
+            "activeUploadsPendingBytes": disk["globalPendingUploadBytes"],
+        },
+        "limits": limits,
+        "chunkConfig": {
+            "recommendedChunkBytes": DEFAULT_RESUMABLE_CHUNK_SIZE,
+            "maxChunkBytes": MAX_RESUMABLE_CHUNK_SIZE,
+            "directUploadMaxBytes": get_max_direct_upload_bytes(),
+            "resumableSupported": True,
+        },
+    }
+
+
+def _parse_single_file_limit_payload(body):
+    has_unlim = "singleFileUnlimited" in body
+    unlim = body.get("singleFileUnlimited")
+    if has_unlim and not isinstance(unlim, bool):
+        raise HttpError(400, "singleFileUnlimited 必须是布尔值", code="INVALID_SINGLE_FILE_LIMIT")
+    raw_val = body.get("maxSingleFileBytes")
+    if has_unlim and unlim:
+        return None
+    if not has_unlim and raw_val is None:
+        return None
+    if isinstance(raw_val, bool) or raw_val is None:
+        raise HttpError(400, "自定义单文件上限必须填写大于 0 的整数（字节）", code="INVALID_SINGLE_FILE_LIMIT")
+    if isinstance(raw_val, float):
+        if not raw_val.is_integer():
+            raise HttpError(400, "单文件上限必须是正整数（字节）", code="INVALID_SINGLE_FILE_LIMIT")
+        raw_val = int(raw_val)
+    if isinstance(raw_val, str):
+        s = raw_val.strip()
+        if not s.isdigit():
+            raise HttpError(400, "单文件上限必须是正整数（字节）", code="INVALID_SINGLE_FILE_LIMIT")
+        raw_val = int(s)
+    if not isinstance(raw_val, int) or raw_val < 1 or raw_val > MAX_SINGLE_FILE_SETTING_BYTES:
+        raise HttpError(400, "单文件上限必须大于 0 且不超过系统允许范围", code="INVALID_SINGLE_FILE_LIMIT")
+    return raw_val
+
+
 def handle_admin_api(handler, auth_user, path, parsed):
     if auth_user["role"] != "admin":
         raise HttpError(403, "仅管理员可访问用户管理接口", code="ADMIN_REQUIRED")
 
     qs = urllib.parse.parse_qs(parsed.query)
+
+    # GET / PUT / PATCH /api/admin/settings/storage
+    if path == "/api/admin/settings/storage":
+        if handler.command == "GET":
+            with db() as conn:
+                return handler.json(_storage_settings_payload(conn))
+        if handler.command in ("PUT", "PATCH"):
+            body = handler.read_json()
+            new_limit = _parse_single_file_limit_payload(body)
+            with write_guard():
+                with db() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    set_db_max_single_file_bytes(conn, new_limit)
+                    payload = _storage_settings_payload(conn)
+            return handler.json({"ok": True, **payload})
+        raise HttpError(405, "方法不允许", code="METHOD_NOT_ALLOWED")
 
     # GET /api/admin/users
     if handler.command == "GET" and path == "/api/admin/users":

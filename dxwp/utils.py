@@ -244,14 +244,14 @@ main{width:min(540px,100%);background:var(--surface);border:1px solid var(--bord
 
 def format_size(size):
     size = int(size or 0)
-    units = ["B", "KB", "MB", "GB", "TB"]
+    units = ["B", "KB", "MB", "GB", "TB", "PB"]
     value = float(size)
     unit = units[0]
     for unit in units:
         if value < 1024 or unit == units[-1]:
             break
         value /= 1024
-    return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+    return f"{value:.2f} {unit}" if unit in ("TB", "PB") else (f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B")
 
 
 def format_time(timestamp):

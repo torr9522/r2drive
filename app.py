@@ -33,6 +33,7 @@ from dxwp.config import (
     FAVICON_SVG,
     IMAGE_CONTENT_TYPES,
     MAX_CONCURRENT_UPLOADS,
+    MAX_DIRECT_UPLOAD_BYTES,
     MAX_HTTP_WORKERS,
     MAX_JSON_BYTES,
     MAX_NAME,
@@ -40,6 +41,7 @@ from dxwp.config import (
     MAX_UPLOAD_BYTES,
     MIN_FREE_DISK_BYTES,
     MIN_FREE_DISK_RATIO,
+    MULTIPART_OVERHEAD_MARGIN,
     SESSION_SECONDS,
     SITE_NAME,
     SOCKET_TIMEOUT_SECONDS,
@@ -47,6 +49,7 @@ from dxwp.config import (
     STORAGE_DIR,
     UPLOADS_DIR,
     UPLOAD_SESSION_TTL_SECONDS,
+    get_max_direct_upload_bytes,
 )
 from dxwp.db import (
     SCHEMA_MIGRATIONS,
@@ -74,6 +77,7 @@ from dxwp.storage import (
     cancel_upload_session,
     check_upload_capacity,
     complete_upload_session,
+    compute_upload_capacity,
     create_upload_session,
     get_upload_session,
     sweep_expired_uploads,
@@ -594,7 +598,7 @@ function limitModal(){if(!S.limitModal)return"";const f=S.files.find(x=>x.id===S
 function taskHtml(t){const status=t.status==="failed"?esc(t.message||"上传失败"):t.status==="skipped"?"同名已跳过":t.status==="cancelled"?"已取消":t.status==="queued"?"排队中":t.status==="done"?"上传完成":`上传中 ${t.progress}%`;return `<article class="task"><div class="task-head"><span class="task-name">${svgIcon(t.status==="done"?"check":t.status==="failed"?"x":"uploadCloud")}<b title="${esc(t.name)}">${esc(t.name)}</b></span><span class="task-status ${t.status}">${status}</span></div>${t.status==="uploading"?`<div class="bar"><i style="width:${t.progress}%"></i></div>`:""}</article>`}
 function imageTaskHtml(t){const status=t.status==="failed"?"上传失败":t.status==="skipped"?"同名已跳过":t.status==="cancelled"?"已取消":t.status==="queued"?"排队中":t.status==="done"?"上传完成":`上传中 ${t.progress}%`;return `<article class="task image-task ${t.status}"><div class="task-head"><span class="task-name">${svgIcon(t.status==="done"?"check":t.status==="failed"?"x":"image")}<b title="${esc(t.name)}">${esc(t.name)}</b></span><span class="task-status ${t.status}">${fmtSize(t.size||0)} · ${status}</span></div>${t.status==="uploading"?`<div class="bar"><i style="width:${t.progress}%"></i></div>`:t.status==="failed"?`<small class="task-error">${esc(t.message||"上传失败")}</small>`:""}</article>`}
 function fd(e){const d=new FormData(e.target);return {username:String(d.get("username")||""),password:String(d.get("password")||"")}}
-function fmtSize(n){if(!n)return"0 B";const u=["B","KB","MB","GB","TB"];const i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),u.length-1);return`${(n/1024**i).toFixed(i?1:0)} ${u[i]}`}
+function fmtSize(n){if(!n)return"0 B";const u=["B","KB","MB","GB","TB","PB"];const i=Math.min(Math.floor(Math.log(n)/Math.log(1024)),u.length-1);const d=i>=4?2:i?1:0;return`${(n/1024**i).toFixed(d)} ${u[i]}`}
 function fmtLimit(n){if(n==null)return"不限";if(n===0)return"0 B";const gb=1024**3,mb=1024**2,kb=1024;if(n>=gb)return`${trimNumber(n/gb)} GB`;if(n>=mb)return`${trimNumber(n/mb)} MB`;if(n>=kb)return`${trimNumber(n/kb)} KB`;return`${n} B`}
 function trimNumber(n){return Number(n.toFixed(2)).toString()}
 function fmtDate(v){return new Date(v*1000).toLocaleString("zh-CN",{hour12:false})}
@@ -771,7 +775,14 @@ class Handler(BaseHTTPRequestHandler):
                     clen = int(self.headers.get("Content-Length") or "0")
                 except ValueError as err:
                     raise HttpError(400, "偏移量或长度无效") from err
-                dto = write_upload_chunk(user, uid, offset, clen, self.rfile, checksum_header=self.headers.get("Upload-Checksum"))
+                dto = write_upload_chunk(
+                    user,
+                    uid,
+                    offset,
+                    clen,
+                    self.rfile,
+                    checksum_header=(self.headers.get("Upload-Checksum") or self.headers.get("Upload-Chunk-SHA256")),
+                )
                 return self.json({"upload": dto}, 200, headers=[("Upload-Offset", str(dto["offset"]))])
             if self.command == "DELETE":
                 return self.json(cancel_upload_session(user, uid, is_admin=(auth_user["role"] == "admin")))
@@ -943,14 +954,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def stats(self, user):
         with db() as conn:
-            summary = user_storage_summary(conn, user["id"], user.get("quota_bytes"))
+            cap = compute_upload_capacity(conn, user)
         self.json({
-            "totalFiles": summary["driveFiles"],
-            "totalBytes": summary["driveBytes"],
-            "usedBytes": summary["usedBytes"],
-            "reservedBytes": summary["reservedBytes"],
-            "quotaBytes": summary["quotaBytes"],
-            "availableQuotaBytes": summary["availableQuotaBytes"],
+            **cap,
+            "totalFiles": cap["driveFiles"],
+            "totalBytes": cap["driveBytes"],
         })
 
     def list_folders(self, user):
@@ -1039,6 +1047,14 @@ class Handler(BaseHTTPRequestHandler):
         self.json([file_dto(x, self.origin()) for x in rows])
 
     def upload(self, user):
+        try:
+            pre_len = int(self.headers.get("Content-Length") or "0")
+        except ValueError as err:
+            raise HttpError(400, "Content-Length 无效", code="INVALID_CONTENT_LENGTH") from err
+        if pre_len > 0:
+            approx_incoming = max(0, pre_len - MULTIPART_OVERHEAD_MARGIN)
+            with db() as conn:
+                check_upload_capacity(conn, user, approx_incoming, is_direct_multipart=True)
         folder_id, conflict_policy, item = self.parse_upload()
         try:
             self.assert_folder(user, folder_id)
@@ -1050,16 +1066,13 @@ class Handler(BaseHTTPRequestHandler):
         user_dir = os.path.join(STORAGE_DIR, user["id"])
         os.makedirs(user_dir, exist_ok=True)
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
-        content_type = item.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        content_type = getattr(item, "content_type", None) or mimetypes.guess_type(name)[0] or "application/octet-stream"
         try:
-            approx_len = int(self.headers.get("Content-Length") or "0")
-            with db() as conn:
-                check_upload_capacity(conn, user, max(0, approx_len))
             size, uploaded_sha = copy_upload(item, storage_path)
             ts = now()
             with db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                check_upload_capacity(conn, user, size, already_on_disk=size)
+                check_upload_capacity(conn, user, size, already_on_disk=size, is_direct_multipart=True)
                 if self.name_exists_conn(conn, user["id"], "drive", folder_id, name, "file"):
                     if conflict_policy == "cancel":
                         raise HttpError(409, "当前目录已存在同名文件")
@@ -1150,6 +1163,14 @@ class Handler(BaseHTTPRequestHandler):
         self.json([file_dto(x, self.origin()) for x in rows])
 
     def upload_image_host(self, user):
+        try:
+            pre_len = int(self.headers.get("Content-Length") or "0")
+        except ValueError as err:
+            raise HttpError(400, "Content-Length 无效", code="INVALID_CONTENT_LENGTH") from err
+        if pre_len > 0:
+            approx_incoming = max(0, pre_len - MULTIPART_OVERHEAD_MARGIN)
+            with db() as conn:
+                check_upload_capacity(conn, user, approx_incoming, is_direct_multipart=True)
         folder_id, conflict_policy, item = self.parse_upload()
         try:
             self.assert_image_folder(user, folder_id)
@@ -1159,8 +1180,10 @@ class Handler(BaseHTTPRequestHandler):
             raise
         extension = os.path.splitext(name)[1].lower()
         expected_type = IMAGE_CONTENT_TYPES.get(extension)
-        content_type = (item.content_type or "").split(";", 1)[0].strip().lower()
-        if not expected_type or content_type not in {expected_type, "image/jpg" if extension in (".jpg", ".jpeg") else expected_type}:
+        raw_ct = getattr(item, "content_type", None)
+        content_type = (raw_ct or "").split(";", 1)[0].strip().lower()
+        allowed_cts = {expected_type, "image/jpg" if extension in (".jpg", ".jpeg") else expected_type}
+        if not expected_type or (raw_ct is not None and content_type not in allowed_cts):
             item.close()
             raise HttpError(400, "不支持该图片格式")
         file_id = str(uuid.uuid4())
@@ -1168,9 +1191,6 @@ class Handler(BaseHTTPRequestHandler):
         os.makedirs(user_dir, exist_ok=True)
         storage_path = os.path.join(user_dir, f"{file_id}-{safe_name(name)}")
         try:
-            approx_len = int(self.headers.get("Content-Length") or "0")
-            with db() as conn:
-                check_upload_capacity(conn, user, max(0, approx_len))
             size, uploaded_sha = copy_upload(item, storage_path)
             if not valid_image_signature(storage_path, extension):
                 raise HttpError(400, "不支持该图片格式")
@@ -1178,7 +1198,7 @@ class Handler(BaseHTTPRequestHandler):
             ts = now()
             with db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                check_upload_capacity(conn, user, size, already_on_disk=size)
+                check_upload_capacity(conn, user, size, already_on_disk=size, is_direct_multipart=True)
                 if self.name_exists_conn(conn, user["id"], "image_host", folder_id, name, "file"):
                     if conflict_policy == "cancel":
                         raise HttpError(409, "当前目录已存在同名文件")
@@ -1858,8 +1878,13 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "Content-Length 无效")
         if content_length <= 0:
             raise HttpError(400, "上传请求为空")
-        if content_length > MAX_UPLOAD_BYTES:
-            raise HttpError(413, "上传文件过大")
+        direct_max = get_max_direct_upload_bytes()
+        if content_length > direct_max + MULTIPART_OVERHEAD_MARGIN:
+            raise HttpError(
+                413,
+                f"单次直传请求过大（上限 {format_size(direct_max)}），大文件请使用分片断点续传上传",
+                code="DIRECT_UPLOAD_TOO_LARGE",
+            )
         if not content_type.lower().startswith("multipart/form-data;"):
             raise HttpError(415, "上传请求必须使用 multipart/form-data")
 

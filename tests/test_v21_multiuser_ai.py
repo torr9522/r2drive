@@ -452,8 +452,8 @@ class DxwpV21MultiuserAiTests(unittest.TestCase):
             p_aud = subprocess.run([sys.executable, str(ROOT / "tools" / "dxwp_audit.py"), "--data-dir", str(d_old), "--json"], capture_output=True, text=True)
             self.assertEqual(p_aud.returncode, 0, p_aud.stdout + p_aud.stderr)
             aud_j = json.loads(p_aud.stdout)
-            self.assertEqual(aud_j["schemaUserVersion"], 6)
-            self.assertEqual(aud_j["schemaMigrations"], [1, 2, 3, 4, 5, 6])
+            self.assertEqual(aud_j["schemaUserVersion"], 7)
+            self.assertEqual(aud_j["schemaMigrations"], [1, 2, 3, 4, 5, 6, 7])
             self.assertEqual(aud_j["totalIssues"], 0)
         finally:
             stop_server(p_up)

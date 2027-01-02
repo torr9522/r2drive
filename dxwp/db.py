@@ -7,7 +7,7 @@ from dxwp.config import BASE_DIR, DB_PATH, STORAGE_DIR, UPLOADS_DIR
 from dxwp.security import now
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 @contextlib.contextmanager
@@ -244,6 +244,18 @@ def _mig_6_encrypted_viewable_keys(conn):
     ensure_column(conn, "users", "api_key_key_id", "TEXT DEFAULT NULL")
 
 
+def _mig_7_app_settings(conn):
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        )
+        """
+    )
+
+
 SCHEMA_MIGRATIONS = [
     (1, "initial_core_tables", _mig_1_core_tables),
     (2, "add_category_stats_and_sort_order_columns", _mig_2_category_stats_and_sort_order),
@@ -251,6 +263,7 @@ SCHEMA_MIGRATIONS = [
     (4, "ensure_lookup_and_sort_indexes", _mig_4_lookup_and_sort_indexes),
     (5, "multiuser_keys_privacy_and_upload_sessions", _mig_5_multiuser_keys_privacy_and_uploads),
     (6, "encrypted_viewable_user_api_keys", _mig_6_encrypted_viewable_keys),
+    (7, "app_settings_storage_limits", _mig_7_app_settings),
 ]
 
 

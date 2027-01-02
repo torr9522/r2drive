@@ -839,8 +839,8 @@ class R2DriveHttpTests(unittest.TestCase):
         with sqlite3.connect(db_path) as conn:
             uv = conn.execute("PRAGMA user_version").fetchone()[0]
             migs = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
-        self.assertEqual(uv, 6)
-        self.assertEqual(migs, [1, 2, 3, 4, 5, 6])
+        self.assertEqual(uv, 7)
+        self.assertEqual(migs, [1, 2, 3, 4, 5, 6, 7])
 
         # 2. Verify read-only audit detects synthetic anomalies without modifying DB
         with tempfile.TemporaryDirectory() as bad_dir:

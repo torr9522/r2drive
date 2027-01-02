@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-CLI_VERSION = "2.1.0"
+CLI_VERSION = "2.2.0"
 IO_BUF_SIZE = 256 * 1024
 
 EXIT_OK = 0
@@ -49,7 +49,7 @@ class CliError(Exception):
 
 def fmt_size(num):
     val = float(num or 0)
-    units = ["B", "KiB", "MiB", "GiB", "TiB"]
+    units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
     idx = 0
     while val >= 1024 and idx < len(units) - 1:
         val /= 1024
@@ -62,7 +62,10 @@ def parse_size(text):
     if not s:
         return 8 * 1024 * 1024
     mult = 1
-    if s.endswith(("G", "GB", "GIB")):
+    if s.endswith(("T", "TB", "TIB")):
+        mult = 1024 ** 4
+        s = s.rstrip("TIB")
+    elif s.endswith(("G", "GB", "GIB")):
         mult = 1024 ** 3
         s = s.rstrip("GIB")
     elif s.endswith(("M", "MB", "MIB")):
@@ -592,21 +595,45 @@ def upload_one_file(
                 "httpRequests": client.http_requests - req_before,
             }
 
-    # Pre-check available capacity
+    # Pre-check authoritative capacity from GET /api/v1/storage
     _, _, storage = client.request_json("GET", "/api/v1/storage")
+    max_single = storage.get("maxSingleFileBytes")
+    avail_quota = storage.get("availableQuotaBytes")
+    disk_avail = int(storage.get("diskAvailableForUploadBytes", storage.get("maxUploadableBytes", 0)))
     max_up = int(storage.get("maxUploadableBytes", 0))
+    direct_max = int(storage.get("directUploadMaxBytes", direct_threshold))
     rstate = load_resume_state(cfg_dir)
     existing_entry = rstate.get(fingerprint)
+    # Single-file limit applies to both fresh uploads and resumes
+    if max_single is not None and local_size > int(max_single):
+        raise CliError(
+            f"超出管理员单文件上限：文件 {fmt_size(local_size)} 大于当前单文件限制 {fmt_size(int(max_single))}",
+            EXIT_SPACE,
+            "FILE_TOO_LARGE",
+        )
     # Note: when resuming an active session, its bytes are already reserved on server; check only if fresh!
     if not existing_entry and local_size > max_up:
+        if avail_quota is not None and local_size > int(avail_quota):
+            raise CliError(
+                f"用户配额不足：文件 {fmt_size(local_size)} 超出当前剩余配额 {fmt_size(int(avail_quota))}",
+                EXIT_SPACE,
+                "QUOTA_EXCEEDED",
+            )
+        if local_size > disk_avail:
+            raise CliError(
+                f"服务器磁盘空间不足：文件 {fmt_size(local_size)} 超出当前可上传余量 {fmt_size(disk_avail)}（含安全预留保护）",
+                EXIT_SPACE,
+                "INSUFFICIENT_STORAGE",
+            )
         raise CliError(
-            f"空间不足：文件 {fmt_size(local_size)} 超出当前可上传容量 {fmt_size(max_up)}",
+            f"空间不足：文件 {fmt_size(local_size)} 超出当前最大可上传容量 {fmt_size(max_up)}",
             EXIT_SPACE,
             "INSUFFICIENT_SPACE",
         )
 
+    eff_direct_threshold = min(direct_threshold, direct_max) if direct_threshold > 0 else 0
     use_resumable = (
-        (local_size >= direct_threshold)
+        (local_size >= eff_direct_threshold)
         or bool(existing_entry)
         or (stop_after_bytes is not None)
         or (simulate_drop_at_bytes is not None)
@@ -840,7 +867,7 @@ def main():
     parser.add_argument("--config", help="指定凭据配置文件路径（默认 ~/.config/dxwp/config.env）")
     parser.add_argument("--profile", help="指定配置方案名（读取 ~/.config/dxwp/profiles/<name>.env）")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果（适合 AI 自动化解析）")
-    parser.add_argument("--timeout", type=int, default=60, help="单次请求超时秒数（默认 60）")
+    parser.add_argument("--timeout", type=int, default=300, help="单次请求超时秒数（默认 300，适配超大文件校验提交）")
     parser.add_argument("--version", action="version", version=f"dxwp {CLI_VERSION}")
 
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -918,9 +945,12 @@ def main():
                 print(json.dumps(data, ensure_ascii=False, indent=2))
             else:
                 q_txt = "不限" if data.get("quotaBytes") is None else fmt_size(data.get("quotaBytes"))
+                sf_txt = "不限（默认）" if data.get("singleFileUnlimited", True) else fmt_size(data.get("maxSingleFileBytes", 0))
                 print(
                     f"已用：{fmt_size(data.get('usedBytes', 0))} | 配额：{q_txt} | "
                     f"预留上传：{fmt_size(data.get('reservedBytes', 0))} | "
+                    f"单文件上限：{sf_txt} | "
+                    f"服务器可上传：{fmt_size(data.get('diskAvailableForUploadBytes', 0))} | "
                     f"当前最大可上传：{fmt_size(data.get('maxUploadableBytes', 0))}"
                 )
             sys.exit(EXIT_OK)

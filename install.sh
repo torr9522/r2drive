@@ -286,8 +286,19 @@ EOF
 }
 
 verify_service() {
-    log "校验 systemd 服务模板"
-    run systemd-analyze verify "$APP_DIR/deploy/r2-drive.service"
+    log "校验渲染后的 systemd 服务配置"
+    if [ "$DRY_RUN" = "1" ]; then
+        log "[DRY-RUN] 将渲染临时 $SERVICE_NAME.service (APP_DIR=$APP_DIR) 并执行 systemd-analyze verify"
+        return
+    fi
+    local tmp_dir
+    tmp_dir="$(mktemp -d /tmp/r2-drive-verify.XXXXXX)"
+    local rendered="$tmp_dir/$SERVICE_NAME.service"
+    render_service_file "$rendered"
+    local rc=0
+    systemd-analyze verify "$rendered" || rc=$?
+    rm -rf "$tmp_dir"
+    return "$rc"
 }
 
 write_caddyfile() {
