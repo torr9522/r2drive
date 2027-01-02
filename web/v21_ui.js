@@ -1,4 +1,4 @@
-/* dx-wp v2.1.0-rc.3 Multi-User, Viewable Keys, History API Router, Multi-Tab Isolation, Local Refresh & Resumable Uploads */
+/* dx-wp v2.1.0 Multi-User, Unified Key Manager, History API Router, Multi-Tab Isolation, Local Refresh & Resumable Uploads */
 (function () {
   // Extend shared state S cleanly without breaking existing fields
   Object.assign(S, {
@@ -14,8 +14,7 @@
     adminMasterKeyStatus: "ok",
     adminSearch: "",
     userModal: null,
-    keyRevealModal: null,
-    resetKeyModal: null,
+    keyManagerModal: null,
     userDeleteModal: null,
     resumableSaved: [],
     sortParam: "",
@@ -35,10 +34,25 @@
     ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
     fileCode: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/>',
     eyeOff: '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',
+    moreHorizontal: '<circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/>',
   });
 
-  // Transient in-memory revealed keys map (NEVER persisted in localStorage/sessionStorage!)
-  const _revealedKeys = new Map();
+  // Key Manager request sequence & abort guard (prevents cross-user key bleed on rapid switching)
+  let _kmSeq = 0;
+  let _kmController = null;
+  function clearKeyManagerState() {
+    _kmSeq++;
+    if (_kmController) {
+      try {
+        _kmController.abort();
+      } catch {}
+      _kmController = null;
+    }
+    if (S.keyManagerModal) {
+      S.keyManagerModal.apiKey = "";
+      S.keyManagerModal = null;
+    }
+  }
 
   // Per-tab navigation coordination, stale-response cancellation & refresh guards
   let _navSeq = 0;
@@ -392,7 +406,7 @@
 
   // === CENTRALIZED ANOMALY HANDLER ===
   function dropToLoginState(message) {
-    _revealedKeys.clear();
+    clearKeyManagerState();
     S.csrfToken = "";
     S.view = "login";
     S.managingUser = null;
@@ -795,7 +809,7 @@
     } else if (S.view !== "drive") {
       S.folder = _lastOwnDriveFolder || "root";
     }
-    _revealedKeys.clear();
+    clearKeyManagerState();
     S.view = "drive";
     S.search = "";
     S.error = "";
@@ -810,7 +824,7 @@
     } else if (S.view !== "imageHost") {
       S.imageFolder = _lastOwnImageFolder || "root";
     }
-    _revealedKeys.clear();
+    clearKeyManagerState();
     S.view = "imageHost";
     S.search = "";
     S.error = "";
@@ -885,7 +899,7 @@
     if (S.role !== "admin") return;
     const found = S.adminUsers.find((u) => u.id === userId) || (S.managingUser && S.managingUser.id === userId ? S.managingUser : null);
     if (!found) return;
-    _revealedKeys.clear();
+    clearKeyManagerState();
     S.managingUser = { id: found.id, username: found.username, status: found.status, quotaBytes: found.quotaBytes };
     S.folder = "root";
     S.imageFolder = "root";
@@ -1177,14 +1191,12 @@
     S.adminSearch = "";
     S.adminMasterKeyStatus = "ok";
     S.userModal = null;
-    S.keyRevealModal = null;
-    S.resetKeyModal = null;
     S.userDeleteModal = null;
     S.sortParam = "";
     _lastOwnDriveFolder = "root";
     _lastOwnImageFolder = "root";
     _imageViewPinnedInTab = false;
-    _revealedKeys.clear();
+    clearKeyManagerState();
     clearTabSessionState();
     history.replaceState({}, "", "/");
     const r = await _origLogout();
@@ -1304,7 +1316,7 @@
   }
 
   window.copyApiRootUrl = async function copyApiRootUrl() {
-    closeAiMenus();
+    closeUserMoreMenus();
     try {
       await writeClipboard(apiV1RootUrl());
       toast("已复制 API 根地址（同时作为操作文档入口）");
@@ -1314,8 +1326,8 @@
   };
 
   window.copyAiPromptEnvMode = async function copyAiPromptEnvMode(userId) {
-    closeAiMenus();
-    const u = S.adminUsers.find((x) => x.id === userId) || S.keyRevealModal?.user;
+    closeUserMoreMenus();
+    const u = S.adminUsers.find((x) => x.id === userId) || (S.keyManagerModal?.user?.id === userId ? S.keyManagerModal.user : null);
     if (!u) return;
     try {
       await writeClipboard(buildAiPromptEnvMode(u));
@@ -1326,13 +1338,10 @@
   };
 
   window.copyAiPromptWithKey = async function copyAiPromptWithKey(userId) {
-    closeAiMenus();
-    const u = S.adminUsers.find((x) => x.id === userId) || S.keyRevealModal?.user;
+    closeUserMoreMenus();
+    const u = S.adminUsers.find((x) => x.id === userId) || (S.keyManagerModal?.user?.id === userId ? S.keyManagerModal.user : null);
     try {
-      const cached =
-        (S.keyRevealModal && S.keyRevealModal.user?.id === userId ? S.keyRevealModal.apiKey : null) ||
-        _revealedKeys.get(userId);
-      const keyVal = cached || (await fetchUserKeyOnDemand(userId)).apiKey;
+      const keyVal = await resolveModalOrFetchKey(userId);
       await writeClipboard(buildAiPromptWithKey(keyVal));
       toast(`已复制「${u?.username || "用户"}」的 AI 接入信息（含敏感 Key，请妥善保管）`);
     } catch (err) {
@@ -1346,8 +1355,8 @@
   };
 
   window.downloadUserKeyEnv = async function downloadUserKeyEnv(userId) {
-    closeAiMenus();
-    const u = S.adminUsers.find((x) => x.id === userId) || S.keyRevealModal?.user;
+    closeUserMoreMenus();
+    const u = S.adminUsers.find((x) => x.id === userId) || (S.keyManagerModal?.user?.id === userId ? S.keyManagerModal.user : null);
     const fallbackName = safeEnvFilenameForUser(u);
     try {
       const resp = await fetch(`/api/admin/users/${enc(userId)}/key.env`, { credentials: "same-origin", cache: "no-store" });
@@ -1381,18 +1390,18 @@
     }
   };
 
-  function closeAiMenus() {
-    document.querySelectorAll(".ai-menu-popover.open").forEach((el) => el.classList.remove("open"));
+  function closeUserMoreMenus() {
+    document.querySelectorAll(".more-menu-popover.open").forEach((el) => el.classList.remove("open"));
   }
-  window.toggleAiMenu = function toggleAiMenu(userId, ev) {
+  window.toggleUserMoreMenu = function toggleUserMoreMenu(userId, ev) {
     if (ev) ev.stopPropagation();
-    const target = document.querySelector(`.ai-menu-popover[data-ai-menu="${CSS.escape(userId)}"]`);
+    const target = document.querySelector(`.more-menu-popover[data-more-menu="${CSS.escape(userId)}"]`);
     const wasOpen = Boolean(target && target.classList.contains("open"));
-    closeAiMenus();
+    closeUserMoreMenus();
     if (target && !wasOpen) target.classList.add("open");
   };
   document.addEventListener("click", (e) => {
-    if (!e.target.closest(".ai-menu-wrap")) closeAiMenus();
+    if (!e.target.closest(".more-menu-wrap")) closeUserMoreMenus();
   });
 
   window.copyPlainText = async function copyPlainText(text, okMsg) {
@@ -1404,30 +1413,15 @@
     }
   };
 
-  window.downloadKeyConfig = function downloadKeyConfig() {
-    const m = S.keyRevealModal;
-    if (!m) return;
-    if (m.user?.id) return window.downloadUserKeyEnv(m.user.id);
-    const filename = safeEnvFilenameForUser(m.user);
-    const blob = new Blob([m.apiKey], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    toast(`已下载纯密钥文件「${filename}」（含敏感登录凭据，请妥善保管）`);
-  };
-
   window.openCreateUserModal = function openCreateUserModal() {
+    closeUserMoreMenus();
     S.userModal = { mode: "create", username: "", note: "", quotaVal: "", quotaUnit: "GB", expiresDate: "", disabled: false, error: "" };
     renderPreservingScroll();
     focusWithoutScroll("umUsername");
   };
 
   window.openEditUserModal = function openEditUserModal(userId) {
+    closeUserMoreMenus();
     const u = S.adminUsers.find((x) => x.id === userId);
     if (!u) return;
     let qVal = "", qUnit = "GB";
@@ -1454,9 +1448,204 @@
     renderPreservingScroll();
   };
 
-  window.closeKeyRevealModal = function closeKeyRevealModal() {
-    S.keyRevealModal = null;
-    renderPreservingScroll();
+  // === UNIFIED KEY MANAGER MODAL (CREATE / MANAGE / RESET) ===
+  function updateKeyManagerModalDom() {
+    const slot = $("keyManagerModalSlot");
+    if (slot) {
+      slot.innerHTML = keyManagerModalHtml();
+    } else if (S.view === "users") {
+      renderPreservingScroll();
+    }
+  }
+
+  async function fetchUserKeyOnDemand(userId, signal) {
+    return await api(`/api/admin/users/${enc(userId)}/key`, signal ? { signal } : {});
+  }
+
+  async function resolveModalOrFetchKey(userId) {
+    const m = S.keyManagerModal;
+    if (m && m.user?.id === userId) {
+      if (m.apiKey) return m.apiKey;
+      if (m._fetchPromise) {
+        const res = await m._fetchPromise;
+        if (S.keyManagerModal && S.keyManagerModal.user?.id === userId && S.keyManagerModal.apiKey) {
+          return S.keyManagerModal.apiKey;
+        }
+        if (res && res.apiKey) return res.apiKey;
+      }
+    }
+    const data = await fetchUserKeyOnDemand(userId);
+    if (S.keyManagerModal && S.keyManagerModal.user?.id === userId) {
+      S.keyManagerModal.apiKey = data.apiKey;
+      S.keyManagerModal.loading = false;
+    }
+    return data.apiKey;
+  }
+
+  window.openKeyManagerModal = function openKeyManagerModal(userId, opts = {}) {
+    closeUserMoreMenus();
+    const u = opts.user || S.adminUsers.find((x) => x.id === userId);
+    if (!u || u.role === "admin") return;
+
+    clearKeyManagerState();
+    const reqSeq = _kmSeq;
+    const mode = opts.mode || "manage";
+    const initialKey = opts.initialKey || "";
+    const canView = Boolean(initialKey || u.canViewKey);
+
+    const modalState = {
+      mode,
+      user: { ...u },
+      apiKey: initialKey,
+      revealed: false,
+      loading: !initialKey && canView,
+      error: "",
+      resetConfirmOpen: false,
+      resetBusy: false,
+      resetError: "",
+      _fetchPromise: null,
+    };
+    S.keyManagerModal = modalState;
+    updateKeyManagerModalDom();
+
+    if (!initialKey && canView) {
+      const ctrl = new AbortController();
+      _kmController = ctrl;
+      const p = fetchUserKeyOnDemand(u.id, ctrl.signal)
+        .then((data) => {
+          if (reqSeq !== _kmSeq || !S.keyManagerModal || S.keyManagerModal.user.id !== u.id) return null;
+          S.keyManagerModal.apiKey = data.apiKey || "";
+          S.keyManagerModal.loading = false;
+          S.keyManagerModal.error = "";
+          if (data.envFilename) S.keyManagerModal.user.envFilename = data.envFilename;
+          updateKeyManagerModalDom();
+          return data;
+        })
+        .catch((err) => {
+          if (isAbortError(err) || reqSeq !== _kmSeq || !S.keyManagerModal || S.keyManagerModal.user.id !== u.id) return null;
+          S.keyManagerModal.loading = false;
+          if (err.code === "LEGACY_KEY_NOT_VIEWABLE") {
+            S.keyManagerModal.user.canViewKey = false;
+            S.keyManagerModal.user.keyDecryptState = "legacy_unencrypted";
+          } else {
+            S.keyManagerModal.error = err.message || "读取当前密钥失败";
+          }
+          updateKeyManagerModalDom();
+          return null;
+        });
+      modalState._fetchPromise = p;
+    }
+  };
+
+  window.closeKeyManagerModal = function closeKeyManagerModal() {
+    clearKeyManagerState();
+    updateKeyManagerModalDom();
+  };
+
+  // Backwards-compatible alias
+  window.closeKeyRevealModal = window.closeKeyManagerModal;
+
+  window.toggleKeyManagerReveal = async function toggleKeyManagerReveal() {
+    const m = S.keyManagerModal;
+    if (!m) return;
+    if (m.revealed) {
+      m.revealed = false;
+      updateKeyManagerModalDom();
+      return;
+    }
+    if (!m.apiKey) {
+      const uid = m.user.id;
+      const seqSnap = _kmSeq;
+      m.loading = true;
+      updateKeyManagerModalDom();
+      try {
+        const keyVal = await resolveModalOrFetchKey(uid);
+        if (seqSnap !== _kmSeq || !S.keyManagerModal || S.keyManagerModal.user.id !== uid) return;
+        S.keyManagerModal.apiKey = keyVal;
+        S.keyManagerModal.loading = false;
+        S.keyManagerModal.revealed = true;
+        updateKeyManagerModalDom();
+      } catch (err) {
+        if (seqSnap !== _kmSeq || !S.keyManagerModal || S.keyManagerModal.user.id !== uid) return;
+        S.keyManagerModal.loading = false;
+        toast(err.message || "读取密钥失败", true);
+        updateKeyManagerModalDom();
+      }
+      return;
+    }
+    m.revealed = true;
+    updateKeyManagerModalDom();
+  };
+
+  window.copyKeyManagerKey = async function copyKeyManagerKey() {
+    const m = S.keyManagerModal;
+    if (!m || !m.user?.id) return;
+    try {
+      const keyVal = await resolveModalOrFetchKey(m.user.id);
+      await writeClipboard(keyVal);
+      toast("已复制当前有效完整密钥");
+    } catch (err) {
+      toast(err.message || "剪贴板写入失败，请手动复制", true);
+    }
+  };
+
+  window.copyKeyManagerCliConfig = async function copyKeyManagerCliConfig() {
+    const m = S.keyManagerModal;
+    if (!m || !m.user?.id) return;
+    try {
+      const keyVal = await resolveModalOrFetchKey(m.user.id);
+      await writeClipboard(`DXWP_URL=${location.origin}\nDXWP_API_KEY=${keyVal}\n`);
+      toast("已复制 CLI 配置（包含敏感密钥，请妥善保管）");
+    } catch (err) {
+      toast(err.message || "剪贴板写入失败，请手动复制", true);
+    }
+  };
+
+  window.openKeyResetConfirm = function openKeyResetConfirm() {
+    const m = S.keyManagerModal;
+    if (!m || m.resetBusy) return;
+    m.resetConfirmOpen = true;
+    m.resetError = "";
+    updateKeyManagerModalDom();
+  };
+
+  window.cancelKeyResetConfirm = function cancelKeyResetConfirm() {
+    const m = S.keyManagerModal;
+    if (!m || m.resetBusy) return;
+    m.resetConfirmOpen = false;
+    m.resetError = "";
+    updateKeyManagerModalDom();
+  };
+
+  window.confirmKeyReset = async function confirmKeyReset() {
+    const m = S.keyManagerModal;
+    if (!m || m.resetBusy) return;
+    const uid = m.user.id;
+    const seqSnap = _kmSeq;
+    m.resetBusy = true;
+    m.resetError = "";
+    updateKeyManagerModalDom();
+    try {
+      const res = await api(`/api/admin/users/${enc(uid)}/reset-key`, { method: "POST", body: "{}" });
+      if (seqSnap !== _kmSeq || !S.keyManagerModal || S.keyManagerModal.user.id !== uid) return;
+      S.keyManagerModal.mode = "reset";
+      S.keyManagerModal.user = { ...res.user, canViewKey: true, keyDecryptState: "ok" };
+      S.keyManagerModal.apiKey = res.apiKey;
+      S.keyManagerModal.revealed = false;
+      S.keyManagerModal.loading = false;
+      S.keyManagerModal.error = "";
+      S.keyManagerModal.resetConfirmOpen = false;
+      S.keyManagerModal.resetBusy = false;
+      S.keyManagerModal.resetError = "";
+      S.keyManagerModal._fetchPromise = null;
+      toast(`已重置「${res.user.username}」的访问密钥`);
+      await refreshUsers({ urlMode: "none", preserveFocus: true });
+    } catch (err) {
+      if (seqSnap !== _kmSeq || !S.keyManagerModal || S.keyManagerModal.user.id !== uid) return;
+      S.keyManagerModal.resetBusy = false;
+      S.keyManagerModal.resetError = err.message || "重置失败";
+      updateKeyManagerModalDom();
+    }
   };
 
   window.submitUserModal = async function submitUserModal(e) {
@@ -1502,8 +1691,8 @@
           body: JSON.stringify({ username, note, quotaBytes, expiresAt, disabled }),
         });
         S.userModal = null;
-        S.keyRevealModal = { title: "用户创建成功", user: res.user, apiKey: res.apiKey };
         toast(`已创建用户「${res.user.username}」`);
+        openKeyManagerModal(res.user.id, { mode: "created", user: res.user, initialKey: res.apiKey });
         await refreshUsers({ urlMode: "none", preserveFocus: true });
       } else {
         await api(`/api/admin/users/${enc(m.id)}`, {
@@ -1526,95 +1715,8 @@
     }
   };
 
-  async function fetchUserKeyOnDemand(userId) {
-    return await api(`/api/admin/users/${enc(userId)}/key`);
-  }
-
-  window.toggleRevealUserKey = async function toggleRevealUserKey(userId) {
-    if (_revealedKeys.has(userId)) {
-      _revealedKeys.delete(userId);
-      renderPreservingScroll();
-      return;
-    }
-    try {
-      const data = await fetchUserKeyOnDemand(userId);
-      _revealedKeys.set(userId, data.apiKey);
-      renderPreservingScroll();
-    } catch (err) {
-      toast(err.message || "读取密钥失败", true);
-    }
-  };
-
-  window.copyUserApiKey = async function copyUserApiKey(userId) {
-    try {
-      const cached = _revealedKeys.get(userId);
-      const keyVal = cached || (await fetchUserKeyOnDemand(userId)).apiKey;
-      await writeClipboard(keyVal);
-      toast("已复制当前有效完整密钥");
-    } catch (err) {
-      toast(err.message || "复制密钥失败", true);
-    }
-  };
-
-  window.copyUserFullConfig = async function copyUserFullConfig(userId) {
-    closeAiMenus();
-    try {
-      const data = await fetchUserKeyOnDemand(userId);
-      await writeClipboard(data.configText || `DXWP_URL=${location.origin}\nDXWP_API_KEY=${data.apiKey}\n`);
-      toast("已复制 CLI 完整配置（包含敏感密钥，请妥善保管）");
-    } catch (err) {
-      toast(err.message || "复制完整配置失败", true);
-    }
-  };
-
-  window.copyModalFullConfig = async function copyModalFullConfig() {
-    const m = S.keyRevealModal;
-    if (!m || !m.apiKey) return;
-    try {
-      await writeClipboard(`DXWP_URL=${location.origin}\nDXWP_API_KEY=${m.apiKey}\n`);
-      toast("已复制完整配置（包含敏感密钥，请妥善保管）");
-    } catch (err) {
-      toast(err.message || "复制完整配置失败", true);
-    }
-  };
-
-  window.openResetKeyModal = function openResetKeyModal(userId) {
-    const u = S.adminUsers.find((x) => x.id === userId);
-    if (!u) return;
-    S.resetKeyModal = { id: u.id, username: u.username, busy: false, error: "" };
-    renderPreservingScroll();
-  };
-
-  window.closeResetKeyModal = function closeResetKeyModal() {
-    S.resetKeyModal = null;
-    renderPreservingScroll();
-  };
-
-  window.confirmResetUserKey = async function confirmResetUserKey() {
-    const m = S.resetKeyModal;
-    if (!m || m.busy) return;
-    m.busy = true;
-    m.error = "";
-    renderPreservingScroll();
-    try {
-      const res = await api(`/api/admin/users/${enc(m.id)}/reset-key`, { method: "POST", body: "{}" });
-      _revealedKeys.delete(m.id);
-      S.resetKeyModal = null;
-      S.keyRevealModal = { title: "密钥已重置（旧密钥与旧会话已立即失效）", user: res.user, apiKey: res.apiKey };
-      toast(`已重置「${m.username}」的访问密钥`);
-      await refreshUsers({ urlMode: "none", preserveFocus: true });
-    } catch (err) {
-      m.busy = false;
-      m.error = err.message || "重置失败";
-      renderPreservingScroll();
-    }
-  };
-
-  window.resetUserKey = function resetUserKey(userId) {
-    openResetKeyModal(userId);
-  };
-
   window.toggleUserDisabled = async function toggleUserDisabled(userId, nextDisabled) {
+    closeUserMoreMenus();
     try {
       await api(`/api/admin/users/${enc(userId)}`, { method: "PATCH", body: JSON.stringify({ disabled: nextDisabled }) });
       toast(nextDisabled ? "已禁用该用户（会话与公开分享已停止）" : "已重新启用该用户");
@@ -1625,6 +1727,7 @@
   };
 
   window.openDeleteUserModal = async function openDeleteUserModal(userId) {
+    closeUserMoreMenus();
     try {
       const preview = await api(`/api/admin/users/${enc(userId)}/delete-preview`);
       S.userDeleteModal = { ...preview, confirmed: !preview.requiresConfirm, error: "" };
@@ -1649,7 +1752,7 @@
     }
     try {
       await api(`/api/admin/users/${enc(m.id)}?confirm=1`, { method: "DELETE", body: JSON.stringify({ confirmDeleteData: true }) });
-      _revealedKeys.delete(m.id);
+      if (S.keyManagerModal && S.keyManagerModal.user?.id === m.id) clearKeyManagerState();
       S.userDeleteModal = null;
       toast(`已删除用户「${m.username}」及其数据`);
       await refreshUsers({ urlMode: "none", preserveFocus: true });
@@ -1666,18 +1769,48 @@
     return `<div class="modal-backdrop" onclick="if(event.target===this)closeUserModal()"><form class="modal" id="userFormModal">${modalHeader(title, "closeUserModal()")}${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ""}<label><span>用户名称</span><input id="umUsername" value="${esc(m.username)}" minlength="1" maxlength="48" placeholder="例如 a 或 demo-ai" required></label><label><span>备注（可选）</span><input id="umNote" value="${esc(m.note)}" maxlength="200" placeholder="例如 188 开发机源码归档"></label><label><span>空间限制（留空为不限）</span><span class="field-row"><input id="umQuotaVal" type="number" min="0" step="any" placeholder="不限" value="${esc(m.quotaVal)}"><select id="umQuotaUnit"><option value="GB" ${m.quotaUnit === "GB" ? "selected" : ""}>GB</option><option value="MB" ${m.quotaUnit === "MB" ? "selected" : ""}>MB</option></select></span></label><label><span>有效期截止日期（留空为永久）</span><input id="umExpiresDate" type="date" value="${esc(m.expiresDate)}"></label>${m.role !== "admin" ? `<label class="check-row"><input id="umEnabled" type="checkbox" ${!m.disabled ? "checked" : ""}><span>启用该用户（允许密钥登录与 API 上传）</span></label>` : `<input id="umEnabled" type="checkbox" checked hidden>`}<div class="modal-actions"><button type="button" class="secondary" onclick="closeUserModal()">取消</button><button type="submit" class="primary">${m.mode === "create" ? "创建并生成密钥" : "保存修改"}</button></div></form></div>`;
   }
 
-  function keyRevealModalHtml() {
-    const m = S.keyRevealModal;
+  function keyManagerModalHtml() {
+    const m = S.keyManagerModal;
     if (!m) return "";
-    const envName = safeEnvFilenameForUser(m.user);
-    const uid = esc(m.user.id);
-    return `<div class="modal-backdrop" onclick="if(event.target===this)closeKeyRevealModal()"><div class="modal" id="keyRevealModal">${modalHeader(m.title, "closeKeyRevealModal()")}<p>用户：<b>${esc(m.user.username)}</b>（角色：普通用户）</p><div class="key-warn">访问密钥已加密保存，后续可随时在「用户管理」中查看、复制或下载纯密钥文件 <code>${esc(envName)}</code>（文件内仅含一行原始 Key，含敏感凭据请妥善保管）。</div><div class="key-box" id="revealedApiKey">${esc(m.apiKey)}</div><div class="key-btn-grid"><button type="button" class="primary" onclick="copyPlainText(S.keyRevealModal.apiKey,'已复制完整访问密钥')">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="secondary" onclick="downloadUserKeyEnv('${uid}')" title="下载纯密钥文件（含敏感登录凭据）">${svgIcon("download")}<span>下载 ${esc(envName)}</span></button><button type="button" class="secondary" onclick="copyAiPromptWithKey('${uid}')" title="包含敏感密钥">${svgIcon("terminal")}<span>AI 接入（含 Key）</span></button><button type="button" class="secondary" onclick="copyAiPromptEnvMode('${uid}')" title="不含明文密钥">${svgIcon("fileCode")}<span>AI 接入（ENV 文件）</span></button><button type="button" class="secondary" onclick="copyModalFullConfig()" title="旧版 CLI 配置文件格式（含密钥）">${svgIcon("fileCode")}<span>复制 CLI 配置</span></button><button type="button" class="secondary" onclick="copyApiRootUrl()">${svgIcon("link")}<span>复制 API 地址</span></button></div><div class="modal-actions"><button type="button" class="secondary" onclick="closeKeyRevealModal()">关闭</button></div></div></div>`;
-  }
+    const u = m.user;
+    const uid = esc(u.id);
+    const envName = safeEnvFilenameForUser(u);
 
-  function resetKeyModalHtml() {
-    const m = S.resetKeyModal;
-    if (!m) return "";
-    return `<div class="modal-backdrop" onclick="if(event.target===this)closeResetKeyModal()"><div class="modal" id="resetKeyModal">${modalHeader(`重置访问密钥：${m.username}`, "closeResetKeyModal()")}${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ""}<div class="delete-summary"><div>确认重置普通用户「<b>${esc(m.username)}</b>」的访问密钥？</div><div>• 旧密钥与该用户当前登录会话将立即失效，进行中的分片上传会被取消。</div><div>• 该用户已有的文件、目录、公开分享链接与流量限额均保持不变。</div></div><div class="modal-actions"><button type="button" class="secondary" onclick="closeResetKeyModal()">取消</button><button type="button" class="primary danger-primary" ${m.busy ? "disabled" : ""} onclick="confirmResetUserKey()">${m.busy ? "重置中..." : "确认重置密钥"}</button></div></div></div>`;
+    if (m.resetConfirmOpen) {
+      return `<div class="modal-backdrop" id="keyResetConfirmBackdrop" onclick="if(event.target===this&&!S.keyManagerModal?.resetBusy)cancelKeyResetConfirm()"><div class="modal km-modal" id="keyResetConfirmModal" role="dialog" aria-modal="true">${modalHeader("重置访问密钥", "cancelKeyResetConfirm()")}<p class="km-sub">用户：<b>${esc(u.username)}</b> · 角色：普通用户</p>${m.resetError ? `<div class="modal-err" role="alert">${esc(m.resetError)}</div>` : ""}<div class="delete-summary"><div><b>确认重置该用户的登录密钥？</b></div><div>重置后原密钥及原登录会话立即失效，已经配置旧密钥的 AI 客户端需要更新凭据。已有文件及公开分享链接不受影响。</div></div><div class="modal-actions"><button type="button" class="secondary" data-km-action="cancel-reset" ${m.resetBusy ? "disabled" : ""} onclick="cancelKeyResetConfirm()">取消</button><button type="button" class="primary danger-primary" data-km-action="confirm-reset" ${m.resetBusy ? "disabled" : ""} onclick="confirmKeyReset()">${m.resetBusy ? "重置中..." : "确认重置"}</button></div></div></div>`;
+    }
+
+    const title = m.mode === "created" ? "用户创建成功" : m.mode === "reset" ? "密钥已重置" : "密钥管理";
+    const canView = Boolean(m.apiKey || u.canViewKey);
+    const isLegacy = !canView && u.keyDecryptState === "legacy_unencrypted";
+    const isMasterKeyErr = !canView && (u.keyDecryptState === "master_key_missing" || u.keyDecryptState === "master_key_mismatch" || S.adminMasterKeyStatus === "missing" || S.adminMasterKeyStatus === "invalid");
+    const maskedVal = `${u.apiKeyPrefix || "dxwp_sk_"}••••••••••••••••`;
+    const displayVal = m.revealed && m.apiKey ? m.apiKey : maskedVal;
+
+    let noticeHtml = "";
+    if (m.mode === "created") {
+      noticeHtml = `<div class="km-notice success" data-km-banner="created">用户创建成功。访问密钥可用于网页登录和 API 操作，请妥善保管。</div>`;
+    } else if (m.mode === "reset") {
+      noticeHtml = `<div class="km-notice success" data-km-banner="reset">密钥已重置，旧密钥与旧会话已失效。访问密钥可用于网页登录和 API 操作，请妥善保管。</div>`;
+    } else {
+      noticeHtml = `<div class="km-notice" data-km-banner="manage">访问密钥可用于网页登录和 API 操作，请妥善保管。</div>`;
+    }
+
+    let keyAreaHtml = "";
+    if (canView) {
+      keyAreaHtml = `<div class="km-key-row"><div class="km-key-box ${m.revealed && m.apiKey ? "revealed" : "masked"}" id="kmKeyDisplay" data-km-revealed="${m.revealed && m.apiKey ? "1" : "0"}">${esc(displayVal)}</div><button type="button" class="km-toggle-btn" data-km-action="toggle-reveal" ${m.loading ? "disabled" : ""} onclick="toggleKeyManagerReveal()">${svgIcon(m.revealed ? "eyeOff" : "eye")}<span>${m.loading ? "读取中..." : m.revealed ? "隐藏" : "查看"}</span></button></div>`;
+    } else if (isLegacy) {
+      keyAreaHtml = `<div class="km-notice warn" data-km-legacy="1">当前为历史密钥，暂时无法查看。可补录原密钥或重置后使用完整密钥管理功能。</div>`;
+    } else if (isMasterKeyErr) {
+      keyAreaHtml = `<div class="km-notice warn" data-km-mkerr="1">加密主密钥缺失或不匹配，当前暂时无法查看或下载该密钥；普通 API 摘要认证仍可正常使用，请先从受限备份恢复服务器主密钥。</div>`;
+    } else {
+      keyAreaHtml = `<div class="km-notice warn">当前密钥状态暂不可查看，可尝试重置密钥后使用完整密钥管理功能。</div>`;
+    }
+
+    const disableKeyActions = !canView ? "disabled" : "";
+    const disableReset = isMasterKeyErr ? "disabled" : "";
+
+    return `<div class="modal-backdrop" id="keyManagerBackdrop" onclick="if(event.target===this)closeKeyManagerModal()"><div class="modal km-modal" id="keyManagerModal" data-km-mode="${esc(m.mode)}" data-km-user-id="${uid}" role="dialog" aria-modal="true">${modalHeader(title, "closeKeyManagerModal()")}<p class="km-sub">用户：<b>${esc(u.username)}</b> · 角色：普通用户</p>${noticeHtml}${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ""}${keyAreaHtml}<div class="km-btn-grid"><button type="button" class="primary" data-km-action="copy-key" ${disableKeyActions} onclick="copyKeyManagerKey()">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="secondary" data-km-action="download-env" ${disableKeyActions} onclick="downloadUserKeyEnv('${uid}')" title="下载纯密钥文件 ${esc(envName)}（含敏感登录凭据）">${svgIcon("download")}<span>下载 ${esc(envName)}</span></button><button type="button" class="secondary" data-km-action="copy-ai-key" ${disableKeyActions} onclick="copyAiPromptWithKey('${uid}')" title="包含当前有效密钥，请妥善保管">${svgIcon("terminal")}<span>AI 接入（含 Key）</span></button><button type="button" class="secondary" data-km-action="copy-ai-env" onclick="copyAiPromptEnvMode('${uid}')" title="不含明文密钥，配合 ${esc(envName)} 使用">${svgIcon("fileCode")}<span>AI 接入（ENV 文件）</span></button><button type="button" class="secondary" data-km-action="copy-cli-config" ${disableKeyActions} onclick="copyKeyManagerCliConfig()" title="DXWP_URL + DXWP_API_KEY 格式（含敏感密钥）">${svgIcon("fileCode")}<span>复制 CLI 配置</span></button><button type="button" class="secondary" data-km-action="copy-api-url" onclick="copyApiRootUrl()" title="复制 API 根地址（同时作为操作文档入口）">${svgIcon("link")}<span>复制 API 地址</span></button></div><div class="km-footer"><button type="button" class="km-reset-btn" data-km-action="open-reset" ${disableReset} onclick="openKeyResetConfirm()">${svgIcon("key")}<span>重置密钥</span></button><button type="button" class="secondary" data-km-action="close" onclick="closeKeyManagerModal()">关闭</button></div></div></div>`;
   }
 
   function userDeleteModalHtml() {
@@ -1686,24 +1819,16 @@
     return `<div class="modal-backdrop" onclick="if(event.target===this)closeDeleteUserModal()"><div class="modal" id="userDeleteModal">${modalHeader(`删除用户：${m.username}`, "closeDeleteUserModal()")}${m.error ? `<div class="modal-err" role="alert">${esc(m.error)}</div>` : ""}<div class="delete-summary"><div>目标用户：<b>${esc(m.username)}</b></div><div>文件数量：<b>${m.fileCount}</b> 个 · 文件夹数量：<b>${m.folderCount}</b> 个</div><div>已用空间：<b>${fmtSize(m.usedBytes)}</b> · 进行中上传：<b>${m.activeUploads}</b> 个</div><div>删除后将立即清空该用户的密钥、登录会话、目录、文件与磁盘实体，且不可恢复。</div></div>${m.requiresConfirm ? `<label class="check-row"><input id="udConfirmCheck" type="checkbox"><span>我已确认彻底删除该用户及其全部数据</span></label>` : ""}<div class="modal-actions"><button type="button" class="secondary" onclick="closeDeleteUserModal()">取消</button><button type="button" class="primary danger-primary" onclick="confirmDeleteUser()">确认删除</button></div></div></div>`;
   }
 
-  function userKeyStripHtml(u, compact = false) {
+  function userKeyStatusPillHtml(u) {
     if (u.role === "admin" || !u.hasApiKey) return "";
-    const id = esc(u.id);
-    const envName = safeEnvFilenameForUser(u);
     if (u.canViewKey) {
-      const revealed = _revealedKeys.get(u.id);
-      const masked = `${u.apiKeyPrefix || "dxwp_sk_"}••••••••`;
-      return `<div class="user-key-strip" data-key-strip="${id}">
-        <code class="user-key-code ${revealed ? "revealed" : ""}" data-key-display="${id}">${esc(revealed || masked)}</code>
-        <button type="button" class="key-mini-btn" onclick="toggleRevealUserKey('${id}')" title="${revealed ? "隐藏密钥" : "查看密钥"}" aria-label="${revealed ? "隐藏密钥" : "查看密钥"}">${svgIcon(revealed ? "eyeOff" : "eye")}<span>${revealed ? "隐藏" : "查看"}</span></button>
-        ${compact ? "" : `<button type="button" class="key-mini-btn blue" onclick="copyUserApiKey('${id}')" title="直接复制当前有效完整密钥">${svgIcon("copy")}<span>复制密钥</span></button><button type="button" class="key-mini-btn amber" onclick="downloadUserKeyEnv('${id}')" title="下载纯密钥文件 ${esc(envName)}（含敏感登录凭据，仅含一行原始 Key）" aria-label="下载 ENV">${svgIcon("download")}<span>ENV</span></button>`}
-      </div>`;
+      return `<div class="key-status-row"><span class="key-status-pill ok">密钥已设置</span></div>`;
     }
     if (u.keyDecryptState === "legacy_unencrypted") {
-      return `<div class="user-key-strip"><span class="key-legacy-tag" title="该历史密钥仅存校验摘要，可继续登录和 API 使用；如需随时查看或下载 ENV 请补录原密钥或重置密钥">历史摘要密钥（暂不可查看/下载，可补录或重置）</span></div>`;
+      return `<div class="key-status-row"><span class="key-status-pill legacy" title="历史摘要密钥暂不可查看，可在密钥管理中补录或重置">历史密钥</span></div>`;
     }
     if (u.keyDecryptState === "master_key_missing" || u.keyDecryptState === "master_key_mismatch") {
-      return `<div class="user-key-strip"><span class="key-warn-tag" title="普通 API 摘要认证仍正常可用，但查看与下载 ENV 需先恢复正确的服务器加密主密钥">主密钥缺失/不匹配（查看不可用）</span></div>`;
+      return `<div class="key-status-row"><span class="key-status-pill warn" title="主密钥缺失或不匹配，查看功能暂不可用">暂不可查看</span></div>`;
     }
     return "";
   }
@@ -1711,25 +1836,18 @@
   function userRowHtml(u) {
     const isAdminRow = u.role === "admin";
     const id = esc(u.id);
-    const envName = safeEnvFilenameForUser(u);
     const quotaText = u.quotaBytes == null ? "不限" : fmtSize(u.quotaBytes);
     const expText = u.expiresAt ? fmtDate(u.expiresAt).slice(0, 10) : "永久";
     const lastText = u.lastUsedAt ? fmtDate(u.lastUsedAt) : "尚未使用";
-    const aiMenu = `<span class="ai-menu-wrap"><button type="button" class="act-btn blue" data-ai-menu-btn="${id}" onclick="toggleAiMenu('${id}', event)" title="复制极简 AI 接入信息或 API 地址">${svgIcon("terminal")}<span>AI接入</span></button><div class="ai-menu-popover" data-ai-menu="${id}" role="menu">
-      <button type="button" role="menuitem" onclick="copyAiPromptEnvMode('${id}')">${svgIcon("fileCode")}<span>复制 AI 接入（ENV 文件 · 不含密钥）<small>引用 ${esc(envName)}</small></span></button>
-      ${u.canViewKey ? `<button type="button" role="menuitem" class="sensitive" onclick="copyAiPromptWithKey('${id}')">${svgIcon("key")}<span>复制 AI 接入（含 Key · 敏感）<small>直接粘贴当前有效密钥</small></span></button>` : ""}
-      <button type="button" role="menuitem" onclick="copyApiRootUrl()">${svgIcon("link")}<span>复制 API 根地址<small>同时作为公开操作文档入口</small></span></button>
-      ${u.canViewKey ? `<div class="ai-menu-sep"></div><button type="button" role="menuitem" onclick="copyUserFullConfig('${id}')">${svgIcon("copy")}<span>复制 CLI 完整配置（含密钥）<small>DXWP_URL + DXWP_API_KEY 格式</small></span></button>` : ""}
-    </div></span>`;
     return `<tr data-user-id="${id}">
-      <td><div class="user-cell-name"><div><b>${esc(u.username)}</b><span class="role-tag ${isAdminRow ? "" : "user"}">${isAdminRow ? "管理员" : "普通用户"}</span></div><small title="${esc(u.note)}">${esc(u.note || (isAdminRow ? "系统管理员" : "普通用户"))}</small>${userKeyStripHtml(u, false)}</div></td>
+      <td><div class="user-cell-name"><div><b>${esc(u.username)}</b><span class="role-tag ${isAdminRow ? "" : "user"}">${isAdminRow ? "管理员" : "普通用户"}</span></div><small title="${esc(u.note)}">${esc(u.note || (isAdminRow ? "系统管理员" : "普通用户"))}</small>${userKeyStatusPillHtml(u)}</div></td>
       <td>${u.fileCount}</td>
       <td><b>${fmtSize(u.usedBytes)}</b> / ${quotaText}</td>
       <td><div class="user-cell-name"><small>创建：${fmtDate(u.createdAt)}</small><small>最近：${lastText}</small></div></td>
       <td>${expText}</td>
       <td>${statusBadgeHtml(u.status)}</td>
       <td><div class="user-actions">
-        ${!isAdminRow ? `<button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','drive')" title="进入该用户网盘">${svgIcon("drive")}<span>网盘</span></button><button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','imageHost')" title="进入该用户图床">${svgIcon("image")}<span>图床</span></button><span class="act-sep"></span>${aiMenu}<span class="act-sep"></span><button type="button" class="act-btn icon-only" onclick="openEditUserModal('${id}')" title="编辑用户" aria-label="编辑用户">${svgIcon("rename")}</button><button type="button" class="act-btn icon-only" onclick="openResetKeyModal('${id}')" title="重置密钥（需二次确认）" aria-label="重置密钥">${svgIcon("key")}</button><button type="button" class="act-btn" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})" title="${u.disabled ? "启用用户" : "禁用用户"}">${u.disabled ? "启用" : "禁用"}</button><span class="act-sep"></span><button type="button" class="act-btn icon-only danger" onclick="openDeleteUserModal('${id}')" title="删除用户" aria-label="删除用户">${svgIcon("delete")}</button>` : `<button type="button" class="act-btn" onclick="goDrive()">进入我的网盘</button>`}
+        ${!isAdminRow ? `<button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','drive')" title="进入该用户网盘">${svgIcon("drive")}<span>网盘</span></button><button type="button" class="act-btn blue" onclick="enterManagedUser('${id}','imageHost')" title="进入该用户图床">${svgIcon("image")}<span>图床</span></button><button type="button" class="act-btn key-manage" data-key-manage-btn="${id}" onclick="openKeyManagerModal('${id}')" title="查看、复制、下载或重置该用户的访问密钥">${svgIcon("key")}<span>密钥管理</span></button><span class="act-sep"></span><button type="button" class="act-btn" onclick="openEditUserModal('${id}')" title="编辑用户资料、配额及有效期">${svgIcon("rename")}<span>编辑</span></button><button type="button" class="act-btn" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})" title="${u.disabled ? "启用用户" : "禁用用户"}">${u.disabled ? "启用" : "禁用"}</button><button type="button" class="act-btn danger" onclick="openDeleteUserModal('${id}')" title="删除用户">${svgIcon("delete")}<span>删除</span></button>` : `<button type="button" class="act-btn" onclick="goDrive()">进入我的网盘</button>`}
       </div></td>
     </tr>`;
   }
@@ -1743,15 +1861,17 @@
   function userCardHtml(u) {
     const isAdminRow = u.role === "admin";
     const id = esc(u.id);
-    const envName = safeEnvFilenameForUser(u);
     const quotaText = u.quotaBytes == null ? "不限" : fmtSize(u.quotaBytes);
     const expText = u.expiresAt ? fmtDate(u.expiresAt).slice(0, 10) : "永久";
     return `<article class="user-card" data-user-id="${id}">
       <div class="user-card-head">
-        <div><b>${esc(u.username)}</b><span class="role-tag ${isAdminRow ? "" : "user"}">${isAdminRow ? "管理员" : "普通用户"}</span><div style="font-size:12px;color:var(--muted);margin-top:2px">${esc(u.note || (u.apiKeyPrefix ? `${u.apiKeyPrefix}...` : ""))}</div></div>
+        <div class="user-card-title">
+          <div class="user-card-title-row"><b>${esc(u.username)}</b><span class="role-tag ${isAdminRow ? "" : "user"}">${isAdminRow ? "管理员" : "普通用户"}</span></div>
+          ${u.note ? `<div class="user-card-note">${esc(u.note)}</div>` : ""}
+          ${userKeyStatusPillHtml(u)}
+        </div>
         ${statusBadgeHtml(u.status)}
       </div>
-      ${userKeyStripHtml(u, true)}
       <div class="user-card-meta">
         <span>文件：${u.fileCount} 个</span>
         <span>空间：${fmtSize(u.usedBytes)} / ${quotaText}</span>
@@ -1759,15 +1879,15 @@
         <span>最近：${u.lastUsedAt ? fmtShortDate(u.lastUsedAt) : "未使用"}</span>
       </div>
       ${!isAdminRow ? `<div class="user-card-actions">
-        <button type="button" class="blue" onclick="enterManagedUser('${id}','drive')">进入网盘</button>
-        ${u.canViewKey ? `<button type="button" class="blue" onclick="copyUserApiKey('${id}')">复制密钥</button><button type="button" class="amber" onclick="downloadUserKeyEnv('${id}')" title="含敏感凭据，纯密钥文件 ${esc(envName)}">下载 ENV</button>` : ""}
-        <button type="button" class="blue" onclick="copyAiPromptEnvMode('${id}')">AI接入(ENV)</button>
-        ${u.canViewKey ? `<button type="button" class="amber" onclick="copyAiPromptWithKey('${id}')" title="包含敏感密钥">AI接入(含Key)</button>` : ""}
-        <button type="button" onclick="copyApiRootUrl()">复制 API</button>
-        <button type="button" onclick="openEditUserModal('${id}')">编辑</button>
-        <button type="button" onclick="openResetKeyModal('${id}')">重置密钥</button>
-        <button type="button" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})">${u.disabled ? "启用" : "禁用"}</button>
-        <button type="button" class="danger" onclick="openDeleteUserModal('${id}')">删除</button>
+        <button type="button" onclick="enterManagedUser('${id}','drive')">${svgIcon("drive")}<span>网盘</span></button>
+        <button type="button" onclick="enterManagedUser('${id}','imageHost')">${svgIcon("image")}<span>图床</span></button>
+        <button type="button" class="blue" data-key-manage-btn="${id}" onclick="openKeyManagerModal('${id}')">${svgIcon("key")}<span>密钥管理</span></button>
+        <span class="more-menu-wrap"><button type="button" data-more-menu-btn="${id}" onclick="toggleUserMoreMenu('${id}', event)">${svgIcon("moreHorizontal")}<span>更多</span></button><div class="more-menu-popover" data-more-menu="${id}" role="menu">
+          <button type="button" role="menuitem" onclick="openEditUserModal('${id}')">${svgIcon("rename")}<span>编辑用户</span></button>
+          <button type="button" role="menuitem" onclick="toggleUserDisabled('${id}',${u.disabled ? "false" : "true"})">${svgIcon("ban")}<span>${u.disabled ? "启用用户" : "禁用用户"}</span></button>
+          <div class="more-menu-sep"></div>
+          <button type="button" role="menuitem" class="danger" onclick="openDeleteUserModal('${id}')">${svgIcon("delete")}<span>删除用户</span></button>
+        </div></span>
       </div>` : ""}
     </article>`;
   }
@@ -1782,7 +1902,7 @@
       S.adminMasterKeyStatus === "missing" || S.adminMasterKeyStatus === "invalid"
         ? `<div class="mk-warn-banner" role="alert">检测到加密主密钥缺失或异常：现有普通用户 API 摘要认证仍可正常使用，但管理员查看/复制/新建/重置密钥已暂停，请先从受限备份恢复服务器主密钥。</div>`
         : "";
-    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("users")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>用户管理</h1><p class="muted">共 ${S.adminUsers.length} 个账户 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" data-refresh-btn="1" onclick="localRefresh()" title="刷新用户列表" aria-label="刷新用户列表">${svgIcon("refresh")}</button><button type="button" class="primary" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button></div></header>${mkWarn}${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<section class="users-toolbar"><button type="button" class="primary mobile-create-user" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button><input id="userSearchInput" class="search" placeholder="搜索用户名、备注或密钥前缀..." value="${esc(S.adminSearch)}">${diskPill}</section><div class="users-table-wrap"><table class="users-table"><thead><tr><th>用户与备注</th><th>文件数</th><th>已用 / 配额</th><th>创建与最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>${S.adminUsers.map(userRowHtml).join("")}</tbody></table></div><div class="users-cards">${S.adminUsers.map(userCardHtml).join("")}</div></section>${userModalHtml()}${keyRevealModalHtml()}${resetKeyModalHtml()}${userDeleteModalHtml()}<div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
+    app.innerHTML = `<main class="shell"><aside><div class="brand">${brandMarkHtml()}<span><b>${esc(S.siteName)}</b><small>${esc(S.username)}</small></span></div>${navHtml("users")}${quotaWidgetHtml()}<button type="button" class="secondary logout" onclick="logout()">${svgIcon("logOut")}<span>退出登录</span></button></aside><section class="work"><header><div><h1>用户管理</h1><p class="muted">共 ${S.adminUsers.length} 个账户 · 仅管理员可见</p></div><div class="head-actions"><button type="button" class="icon" data-refresh-btn="1" onclick="localRefresh()" title="刷新用户列表" aria-label="刷新用户列表">${svgIcon("refresh")}</button><button type="button" class="primary" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button></div></header>${mkWarn}${S.error ? `<div class="alert"><span>${esc(S.error)}</span></div>` : ""}<section class="users-toolbar"><button type="button" class="primary mobile-create-user" onclick="openCreateUserModal()">${svgIcon("userPlus")}<span>新建用户</span></button><input id="userSearchInput" class="search" placeholder="搜索用户名、备注或密钥前缀..." value="${esc(S.adminSearch)}">${diskPill}</section><div class="users-table-wrap"><table class="users-table"><thead><tr><th>用户与备注</th><th>文件数</th><th>已用 / 配额</th><th>创建与最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>${S.adminUsers.map(userRowHtml).join("")}</tbody></table></div><div class="users-cards">${S.adminUsers.map(userCardHtml).join("")}</div></section>${userModalHtml()}<div id="keyManagerModalSlot">${keyManagerModalHtml()}</div>${userDeleteModalHtml()}<div class="toast" id="appToast" ${S.toast ? "" : "hidden"}>${esc(S.toast)}</div></main>`;
     app.insertAdjacentHTML("afterbegin", drawerHtml("users"));
     document.querySelector(".work>header").insertAdjacentHTML("afterend", mobileHeader("用户管理", `共 ${S.adminUsers.length} 个账户`, "localRefresh()", "users"));
 
@@ -1799,11 +1919,11 @@
     if (form) form.onsubmit = submitUserModal;
     document.onkeydown = (e) => {
       if (e.key !== "Escape") return;
-      if (document.querySelector(".ai-menu-popover.open")) return closeAiMenus();
+      if (document.querySelector(".more-menu-popover.open")) return closeUserMoreMenus();
       if (document.querySelector(".mobile-drawer.open")) return closeDrawer();
-      if (S.resetKeyModal) closeResetKeyModal();
+      if (S.keyManagerModal?.resetConfirmOpen) cancelKeyResetConfirm();
       else if (S.userDeleteModal) closeDeleteUserModal();
-      else if (S.keyRevealModal) closeKeyRevealModal();
+      else if (S.keyManagerModal) closeKeyManagerModal();
       else if (S.userModal) closeUserModal();
     };
     if (_refreshBusy) setRefreshButtonsBusy(true);
